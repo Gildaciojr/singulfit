@@ -1,0 +1,451 @@
+import type { WorkoutWeekday } from '@prisma/client';
+import type { OpenAIJsonSchema } from '../../ai/interfaces/openai.interface';
+import type { WorkoutPlanningContext } from './workout-planning-context.contract';
+import type { WorkoutPlanningStrategy } from './workout-planning-strategy.contract';
+import type {
+  WorkoutDraftActivityV14,
+  WorkoutClockV14,
+} from './workout-v14.contract';
+import { WORKOUT_DRAFT_V14_SCHEMA } from './workout-v14.schema';
+
+type Schema = Readonly<Record<string, unknown>>;
+/** A proposal, never a confirmed profile fact; scoped to safe beginner HOME. */
+export function withWeeklyDurationProposal(
+  context: WorkoutPlanningContext,
+): WorkoutPlanningContext {
+  if (
+    context.training.sessionDurationMinutes.status !== 'NOT_SET' ||
+    context.modality.status === 'NOT_SET' ||
+    context.modality.value !== 'HOME_WORKOUT' ||
+    context.training.environment.status !== 'CONFIRMED' ||
+    context.training.environment.value !== 'HOME' ||
+    context.training.experience.status !== 'CONFIRMED' ||
+    context.training.experience.value !== 'BEGINNER' ||
+    context.safetySignals.length ||
+    context.movementConstraints.length
+  )
+    return context;
+  return Object.freeze({
+    ...context,
+    training: Object.freeze({
+      ...context.training,
+      sessionDurationMinutes: Object.freeze({
+        status: 'INFERRED' as const,
+        value: 20,
+      }),
+    }),
+    resolvedFacts: Object.freeze({
+      ...context.resolvedFacts,
+      sessionDurationMinutes: Object.freeze({
+        value: 20,
+        status: 'INFERRED' as const,
+        source: 'SAFE_INFERENCE' as const,
+        confidence: 'MEDIUM' as const,
+      }),
+    }),
+  });
+}
+export type WeeklyPhase = 'warmup' | 'main' | 'cooldown';
+export interface WorkoutWeeklyBlueprint {
+  readonly version: 15;
+  readonly modality: WorkoutPlanningStrategy['modality'];
+  readonly objective: string;
+  readonly equipment: WorkoutPlanningStrategy['authorizedEquipment'];
+  readonly targeted: boolean;
+  readonly requestText: string;
+  readonly facts: Readonly<{
+    experience: WorkoutPlanningStrategy['experience'];
+    environment: WorkoutPlanningStrategy['environment'];
+    restrictions: WorkoutPlanningContext['movementConstraints'];
+    safetySignals: WorkoutPlanningContext['safetySignals'];
+    currentRunningDistanceKm: WorkoutPlanningContext['training']['currentRunningDistanceKm'];
+    targetDistanceKm: WorkoutPlanningContext['training']['targetDistanceKm'];
+  }>;
+  readonly slots: readonly {
+    readonly key: string;
+    readonly weekday: WorkoutWeekday | null;
+    readonly maximumSeconds: number;
+    readonly focus: readonly string[];
+    readonly phases: Readonly<Partial<Record<WeeklyPhase, number>>>;
+  }[];
+}
+export interface WeeklyProgramBlock {
+  readonly budgetSeconds: number;
+  readonly clock:
+    | Exclude<
+        WorkoutClockV14,
+        { allocationSeconds: number | null } | { capSeconds: number }
+      >
+    | { readonly format: 'SEQUENTIAL' }
+    | { readonly format: 'ROUNDS'; readonly rounds: number }
+    | { readonly format: 'AMRAP' }
+    | { readonly format: 'FOR_TIME'; readonly rounds: number };
+  readonly activities: readonly WorkoutDraftActivityV14[];
+}
+export interface WorkoutWeeklyProgram {
+  readonly draftVersion: 15;
+  readonly title: string;
+  readonly slots: Readonly<
+    Record<
+      string,
+      {
+        readonly label: string;
+        readonly rationale: string;
+        readonly recovery: string;
+        readonly warmup?: WeeklyProgramBlock;
+        readonly main: WeeklyProgramBlock;
+        readonly cooldown?: WeeklyProgramBlock;
+      }
+    >
+  >;
+  readonly weeklyDesign: 'VARIED' | 'REPEATED_PRACTICE';
+  readonly weeklyRationale: string;
+  readonly adaptationRules: readonly string[];
+}
+export function buildWorkoutWeeklyBlueprint(
+  context: WorkoutPlanningContext,
+  strategy: WorkoutPlanningStrategy,
+  requestText = '',
+): WorkoutWeeklyBlueprint {
+  const duration = strategy.sessionDurationMinutes;
+  if (
+    duration.status === 'NOT_SET' ||
+    !Number.isFinite(duration.value) ||
+    duration.value < 5 ||
+    strategy.objective.status === 'NOT_SET' ||
+    !Number.isInteger(strategy.sessionCount) ||
+    strategy.sessionCount < 1 ||
+    strategy.sessionCount > 7
+  )
+    throw new Error('WORKOUT_WEEKLY_AUTHORIZED_FACTS_REQUIRED');
+  const scheduled = context.training.scheduledTrainingDays;
+  const available = context.training.availableTrainingDays;
+  const days = (
+    scheduled?.status === 'CONFIRMED'
+      ? scheduled.value
+      : available.status === 'CONFIRMED' &&
+          available.value.length === strategy.sessionCount
+        ? available.value
+        : null
+  ) as readonly WorkoutWeekday[] | null;
+  if (
+    days &&
+    (days.length !== strategy.sessionCount ||
+      new Set(days).size !== days.length)
+  )
+    throw new Error('WORKOUT_WEEKLY_CALENDAR_CONFLICT');
+  const seconds = Math.floor(duration.value * 60);
+  const targeted = context.mutation?.kind === 'EXERCISE_SUBSTITUTION';
+  const normalized = requestText
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase();
+  const clauses = [
+    ...normalized.matchAll(
+      /(?:^|[;:.,])\s*(?:sessao\s+)?([a-g1-7])\s*(?:[:=-]\s*|\s+)([^;:.,]+)/gu,
+    ),
+  ];
+  const explicitSplit =
+    clauses.length === strategy.sessionCount &&
+    clauses.every(
+      (c, i) => c[1] === String(i + 1) || c[1] === String.fromCharCode(97 + i),
+    );
+  const focus = (clause: string): string[] =>
+    ['CHEST', 'BACK', 'BICEPS', 'TRICEPS', 'LEGS']
+      .filter((name, index) =>
+        [
+          /\bpeito\b/u,
+          /\bcostas\b/u,
+          /\bbiceps\b/u,
+          /\btriceps\b/u,
+          /\bpernas\b/u,
+        ][index].test(clause),
+      )
+      .map(String);
+  const warmup = Math.min(300, Math.floor(seconds * 0.2));
+  const cooldown = Math.max(60, Math.min(180, Math.floor(seconds * 0.1)));
+  return Object.freeze({
+    version: 15,
+    modality: strategy.modality,
+    objective: strategy.objective.value,
+    equipment: Object.freeze([...strategy.authorizedEquipment]),
+    targeted,
+    requestText,
+    facts: Object.freeze({
+      experience: strategy.experience,
+      environment: strategy.environment,
+      restrictions: context.movementConstraints,
+      safetySignals: context.safetySignals,
+      currentRunningDistanceKm: context.training.currentRunningDistanceKm,
+      targetDistanceKm: context.training.targetDistanceKm,
+    }),
+    slots: Object.freeze(
+      Array.from({ length: targeted ? 1 : strategy.sessionCount }, (_, i) =>
+        Object.freeze({
+          key: `session_${i + 1}`,
+          weekday: days?.[i] ?? null,
+          maximumSeconds: seconds,
+          focus: Object.freeze(
+            explicitSplit ? focus(clauses[i]?.[2] ?? '') : [],
+          ),
+          // These are upper bounds, not invented exercise durations or cadence.
+          phases: Object.freeze(
+            targeted
+              ? { main: seconds }
+              : { warmup, main: seconds - warmup - cooldown, cooldown },
+          ),
+        }),
+      ),
+    ),
+  });
+}
+const obj = (properties: Readonly<Record<string, Schema>>): Schema => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+});
+const integer = (minimum: number, maximum: number): Schema => ({
+  type: 'integer',
+  minimum,
+  maximum,
+});
+const text: Schema = { type: 'string', minLength: 1, maxLength: 500 };
+const enumeration = (values: readonly string[]): Schema => ({
+  type: 'string',
+  enum: values,
+});
+function objectProperties(schema: Schema): Record<string, Schema> {
+  return schema.properties as Record<string, Schema>;
+}
+// Read immutable V14 definitions, never mutate or reinterpret a V14 response.
+const root = objectProperties(WORKOUT_DRAFT_V14_SCHEMA.schema);
+const session = objectProperties(root.sessions.items as Schema);
+const block = objectProperties(session.blocks.items as Schema);
+const activityChoices = (block.activities.items as Schema).anyOf as Schema[];
+export function workoutWeeklyProgramSchema(
+  blueprint: WorkoutWeeklyBlueprint,
+  context: WorkoutPlanningContext,
+  strategy: WorkoutPlanningStrategy,
+): OpenAIJsonSchema {
+  const beginner =
+    strategy.experience.status !== 'NOT_SET' &&
+    strategy.experience.value === 'BEGINNER';
+  function activities(phase: WeeklyPhase): Schema {
+    const candidates = activityChoices
+      .filter((a) => {
+        const kind = (objectProperties(a).kind.enum as string[])[0];
+        if (blueprint.targeted) return true;
+        if (phase !== 'main')
+          return (
+            kind === 'TIMED' || kind === 'MOBILITY' || kind === 'ENDURANCE'
+          );
+        if (
+          blueprint.modality === 'RUNNING' ||
+          blueprint.modality === 'WALKING' ||
+          blueprint.modality === 'CYCLING'
+        )
+          return kind === 'ENDURANCE';
+        return blueprint.modality !== 'GYM_STRENGTH' || kind === 'RESISTANCE';
+      })
+      .map((a) => {
+        const properties = { ...objectProperties(a) };
+        properties.equipment = {
+          type: 'array',
+          maxItems: blueprint.equipment.length,
+          items: blueprint.equipment.length
+            ? enumeration(blueprint.equipment)
+            : { type: 'string' },
+        };
+        properties.intensity = enumeration(
+          phase !== 'main' ||
+            strategy.intensityPolicy.qualitativeLevel === 'LIGHT'
+            ? ['LIGHT']
+            : beginner
+              ? ['LIGHT', 'MODERATE']
+              : ['LIGHT', 'MODERATE', 'HIGH'],
+        );
+        properties.progression =
+          phase !== 'main'
+            ? {
+                type: 'array',
+                items: properties.progression.items as Schema,
+                maxItems: 0,
+              }
+            : { ...properties.progression, maxItems: 1 };
+        if (properties.seconds)
+          properties.seconds = integer(phase === 'main' ? 15 : 30, 14400);
+        if (properties.mode)
+          properties.mode = enumeration(
+            blueprint.modality === 'WALKING' ||
+              (blueprint.modality === 'RUNNING' && phase !== 'main')
+              ? ['WALK']
+              : blueprint.modality === 'RUNNING'
+                ? ['RUN', 'WALK']
+                : blueprint.modality === 'CYCLING'
+                  ? ['CYCLE']
+                  : phase !== 'main'
+                    ? ['WALK', 'CYCLE']
+                    : ['RUN', 'WALK', 'CYCLE'],
+          );
+        // Without evidence, a metric cannot be invented even by a repair.
+        if (properties.load && !context.metricEvidence?.length)
+          properties.load = { type: 'null' };
+        return obj(properties);
+      });
+    const bounded =
+      blueprint.modality === 'RUNNING' && phase === 'main'
+        ? candidates.flatMap((candidate) => {
+            const properties = objectProperties(candidate);
+            const walking = obj({
+              ...properties,
+              mode: enumeration(['WALK']),
+              distanceKm: { type: 'null' },
+            });
+            const capacity = context.training.currentRunningDistanceKm;
+            if (capacity.status !== 'CONFIRMED' || capacity.value <= 0)
+              return [walking];
+            const effort = obj({
+              kind: enumeration(['RPE']),
+              value: { type: 'number', minimum: 1, maximum: 5 },
+            });
+            return [
+              walking,
+              obj({
+                ...properties,
+                mode: enumeration(['RUN']),
+                seconds: integer(15, 120),
+                distanceKm: { type: 'null' },
+                effort,
+              }),
+              obj({
+                ...properties,
+                mode: enumeration(['RUN']),
+                distanceKm: {
+                  type: 'number',
+                  minimum: 0.001,
+                  maximum: capacity.value,
+                },
+                effort,
+              }),
+            ];
+          })
+        : candidates;
+    return {
+      type: 'array',
+      minItems: 1,
+      maxItems: blueprint.targeted
+        ? 1
+        : phase !== 'main'
+          ? 5
+          : beginner
+            ? 6
+            : 8,
+      items: { anyOf: bounded },
+    };
+  }
+  function phaseSchema(phase: WeeklyPhase, cap: number): Schema {
+    const sequential = obj({ format: enumeration(['SEQUENTIAL']) });
+    const rounds = obj({
+      format: enumeration(['ROUNDS']),
+      rounds: integer(1, 30),
+    });
+    const clocks =
+      phase !== 'main' || blueprint.targeted
+        ? [sequential]
+        : blueprint.modality === 'CROSSFIT'
+          ? [
+              rounds,
+              obj({ format: enumeration(['AMRAP']) }),
+              obj({
+                format: enumeration(['FOR_TIME']),
+                rounds: integer(1, 30),
+              }),
+              obj({ format: enumeration(['EMOM']), cycles: integer(1, 60) }),
+              obj({
+                format: enumeration(['INTERVAL']),
+                rounds: integer(1, 30),
+                recoverySeconds: integer(15, 600),
+              }),
+            ]
+          : [sequential, rounds];
+    return obj({
+      budgetSeconds: integer(phase === 'main' ? 60 : 60, cap),
+      clock: { anyOf: clocks },
+      activities: activities(phase),
+    });
+  }
+  const definitions: Record<string, Schema> = {};
+  const slots = Object.fromEntries(
+    blueprint.slots.map((slot) => [
+      slot.key,
+      obj({
+        label: text,
+        rationale: text,
+        recovery: text,
+        ...Object.fromEntries(
+          Object.entries(slot.phases).map(([phase, cap]) => [
+            phase,
+            (() => {
+              definitions[phase] = phaseSchema(phase as WeeklyPhase, cap);
+              return { $ref: `#/$defs/${phase}` };
+            })(),
+          ]),
+        ),
+      }),
+    ]),
+  );
+  return {
+    name: 'workout_weekly_program_v15',
+    schema: {
+      ...obj({
+        draftVersion: { type: 'integer', enum: [15] },
+        title: text,
+        slots: obj(slots),
+        weeklyDesign: enumeration(['VARIED', 'REPEATED_PRACTICE']),
+        weeklyRationale: text,
+        adaptationRules: {
+          type: 'array',
+          items: text,
+          minItems: 1,
+          maxItems: Math.max(1, 10 - blueprint.slots.length),
+        },
+      }),
+      $defs: definitions,
+    },
+  };
+}
+/** Expand only our local, acyclic definitions for the existing strict validator.
+ * External references and recursion fail closed; no network/schema dependency.
+ */
+export function resolveWeeklyProgramSchema(
+  schema: OpenAIJsonSchema,
+): Readonly<Record<string, unknown>> {
+  const definitions = schema.schema.$defs as Readonly<Record<string, unknown>>;
+  function expand(value: unknown, depth = 0): unknown {
+    if (depth > 40) throw new Error('WEEKLY_SCHEMA_REFERENCE_DEPTH');
+    if (Array.isArray(value)) return value.map((v) => expand(v, depth + 1));
+    if (!value || typeof value !== 'object') return value;
+    const node = value as Readonly<Record<string, unknown>>;
+    if (typeof node.$ref === 'string') {
+      const key = /^#\/\$defs\/(warmup|main|cooldown)$/u.exec(node.$ref)?.[1];
+      if (!key || !definitions[key])
+        throw new Error('WEEKLY_SCHEMA_REFERENCE_INVALID');
+      return expand(definitions[key], depth + 1);
+    }
+    return Object.fromEntries(
+      Object.entries(node)
+        .filter(([key]) => key !== '$defs')
+        .map(([key, child]) => [key, expand(child, depth + 1)]),
+    );
+  }
+  return expand(schema.schema) as Readonly<Record<string, unknown>>;
+}
+/** Unbound descriptor: only the engine's fact-bound schema is executable. */
+export const WORKOUT_WEEKLY_PROGRAM_V15_DESCRIPTOR: OpenAIJsonSchema = {
+  name: 'workout_weekly_program_v15',
+  schema: obj({
+    draftVersion: { type: 'integer', enum: [15] },
+    slots: obj({}),
+  }),
+};

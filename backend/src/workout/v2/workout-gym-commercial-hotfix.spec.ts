@@ -228,3 +228,14 @@ describe('Production GYM commercial presentation hotfix', () => {
     );
   });
 });
+// Historical V9–V13 wire fixtures retain their original provider contract.
+// V14 admission/compilation is exercised in workout-v14-engine.spec.ts.
+jest.mock('./workout-planning-v2.prompt.definition', () => {
+  const historical = jest.requireActual<
+    typeof import('./workout-planning-v2.prompt.definition')
+  >('./workout-planning-v2.prompt.definition');
+  return {
+    ...historical,
+    WORKOUT_PLANNING_V2_PROMPT: historical.WORKOUT_PLANNING_V2_PROMPT_V13,
+  };
+});

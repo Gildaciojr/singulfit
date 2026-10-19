@@ -27,6 +27,8 @@ export class WorkoutApplicationExecutorService {
     const result = this.preflightDecision(prepared);
     this.logger.log(
       `Workout preflight: ${JSON.stringify({
+        requestId: generationInput.currentRequest?.requestId ?? null,
+        stage: 'PREFLIGHT',
         workoutPreflightKind: result.kind,
         workoutResolutionReason: prepared.resolution.reason,
         workoutReadinessStatus: prepared.readiness?.status ?? null,

@@ -9,7 +9,10 @@ import type {
 /** Compatibility document and hard constraints; the model chooses training content. */
 @Injectable()
 export class WorkoutPlanningStrategyService {
-  build(context: WorkoutPlanningContext): WorkoutPlanningStrategy {
+  build(
+    context: WorkoutPlanningContext,
+    revision = 12,
+  ): WorkoutPlanningStrategy {
     const factors: WorkoutPersonalizationFactor[] = ['MODALITY'];
     if (context.training.objective.status !== 'NOT_SET')
       factors.push('OBJECTIVE');
@@ -105,9 +108,13 @@ export class WorkoutPlanningStrategyService {
         maximum: null,
         qualitativeLevel: limited
           ? ('LIGHT' as const)
-          : context.training.intensityPreference.status === 'NOT_SET'
+          : revision >= 13 &&
+              experience.status !== 'NOT_SET' &&
+              experience.value === 'BEGINNER'
             ? ('MODERATE' as const)
-            : context.training.intensityPreference.value,
+            : context.training.intensityPreference.status === 'NOT_SET'
+              ? ('MODERATE' as const)
+              : context.training.intensityPreference.value,
         // Capability is not permission to invent a confirmed metric. Each typed
         // prescription still requires contextual validation and provenance.
         exactLoadAllowed: context.safetySignals.length === 0,
@@ -117,7 +124,7 @@ export class WorkoutPlanningStrategyService {
       }),
       progressionPolicy: Object.freeze({
         initialState: limited ? ('REASSESS' as const) : ('MAINTAIN' as const),
-        maximumWeeklyIncreasePercent: 100,
+        maximumWeeklyIncreasePercent: revision >= 13 ? (limited ? 0 : 10) : 100,
         simultaneousVariablesAllowed: 1 as const,
         requiresCompletedSessions: true,
         blocksOnSafetyFlag: true as const,

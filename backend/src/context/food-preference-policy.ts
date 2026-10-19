@@ -12,6 +12,7 @@ export function isSemanticFoodTerm(value: string): boolean {
   const trimmed = value.trim();
   const normalized = normalizeFoodTerm(trimmed);
   if (normalized.length < 2) return false;
+  if (isExplicitFoodAbsence(value)) return false;
 
   // Preferências armazenam sintagmas alimentares, não atos conversacionais.
   // A proveniência EXPLICIT_MESSAGE não torna o trecho extraído um alimento.
@@ -57,6 +58,13 @@ export function isSemanticFoodTerm(value: string): boolean {
   }
 
   return true;
+}
+
+/** Explicit absence within a food-preference/rejection question, never a clinical fact. */
+export function isExplicitFoodAbsence(value: string): boolean {
+  return /^(?:nao|nada|nenhum(?:a)?(?: especific[oa])?|nao tenho(?: nenhuma?)?(?: preferencia|rejeicao|alimento rejeitado)?|sem preferencia)$/u.test(
+    normalizeFoodTerm(value),
+  );
 }
 
 export function foodPreferenceEvidenceSource(evidence: unknown): string | null {

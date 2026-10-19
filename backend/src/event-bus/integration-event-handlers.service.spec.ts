@@ -25,6 +25,58 @@ import type { AudioConversationService } from '../audio/audio-conversation.servi
 import { DeliveryPendingError } from './delivery-pending.error';
 
 describe('IntegrationEventHandlersService', () => {
+  it('routes an owned failure follow-up before the generic continuation without bypassing subscription access', async () => {
+    const registry = new EventHandlerRegistry();
+    const lifecycle = subscriptionLifecycle();
+    const coach = {
+      processReadOnlyText: jest.fn().mockResolvedValue(false),
+      processWorkoutFailureFollowUp: jest.fn().mockResolvedValue(true),
+      processCanonicalContinuation: jest.fn(),
+    };
+    const args = [
+      registry,
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      coach,
+      {},
+      {},
+      {},
+      acquisitionRollout(),
+      lifecycle,
+    ] as const;
+    new IntegrationEventHandlersService(
+      ...(args as unknown as ConstructorParameters<
+        typeof IntegrationEventHandlersService
+      >),
+    ).onModuleInit();
+    const handler = registry.get(INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED);
+    if (!handler) throw new Error('Missing handler');
+    await handler(
+      outboxEvent(INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED, {
+        userId: 'user',
+        messageId: 'frequency',
+      }),
+    );
+    expect(lifecycle.authorizeOrNotify).toHaveBeenCalled();
+    expect(coach.processWorkoutFailureFollowUp).toHaveBeenCalledWith({
+      userId: 'user',
+      messageId: 'frequency',
+    });
+    expect(coach.processCanonicalContinuation).not.toHaveBeenCalled();
+    lifecycle.authorizeOrNotify.mockResolvedValue(false);
+    coach.processWorkoutFailureFollowUp.mockClear();
+    await handler(
+      outboxEvent(INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED, {
+        userId: 'user',
+        messageId: 'expired',
+      }),
+    );
+    expect(coach.processWorkoutFailureFollowUp).not.toHaveBeenCalled();
+  });
   it.each(['SENDING', 'FAILED', 'SENT', 'DELIVERED'])(
     'does not start acquisition after an unconfirmed official send: %s',
     async (status) => {

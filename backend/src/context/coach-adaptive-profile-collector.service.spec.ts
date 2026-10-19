@@ -285,6 +285,44 @@ describe('CoachAdaptiveProfileCollectorService', () => {
     },
   );
 
+  it('accepts the HOME/BODYWEIGHT baseline even when its provenance was inferred', () => {
+    const result = decide(
+      PROFILE_ACQUISITION_INTENT.WORKOUT_PLAN_REQUEST,
+      completeProfile({
+        modality: known('HOME_WORKOUT'),
+        environment: known('HOME'),
+        equipment: inferred(['BODYWEIGHT']),
+      }),
+      {
+        conversationContext: productiveWorkoutProfileFacts(
+          'quero treinar em casa',
+        ),
+      },
+    );
+    expect(
+      candidate(result, PROFILE_ACQUISITION_FIELD.TRAINING_EQUIPMENT),
+    ).toMatchObject({
+      state: 'ALREADY_KNOWN',
+      reason: 'INFERRED_VALUE_ACCEPTED',
+    });
+  });
+  it.each([inferred(['DUMBBELL']), confirmation(['BODYWEIGHT'])])(
+    'does not silently confirm equipment that is not a safe inferred baseline',
+    (equipment) => {
+      const result = decide(
+        PROFILE_ACQUISITION_INTENT.WORKOUT_PLAN_REQUEST,
+        completeProfile({
+          modality: known('HOME_WORKOUT'),
+          environment: known('HOME'),
+          equipment,
+        }),
+      );
+      expect(
+        candidate(result, PROFILE_ACQUISITION_FIELD.TRAINING_EQUIPMENT).state,
+      ).toBe('WAITING_CONFIRMATION');
+    },
+  );
+
   it.each([
     'Quero montar um treino para academia 5 vezes por semana',
     'monte um treino completo para eu fazer na academia, 05 vezes por semana',

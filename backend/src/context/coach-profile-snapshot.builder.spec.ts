@@ -187,6 +187,90 @@ describe('CoachProfileSnapshotBuilder', () => {
     };
   }
 
+  it('reuses confirmed onboarding intolerance absence without inferring medical absence', async () => {
+    const user = userRecord();
+    user.nutritionProfile.restrictions = [];
+    user.fitnessProfile.foodRestrictions = [];
+    user.nutritionProfile.medicalConditions = [];
+    const s = await subject(user, {
+      restrictions: [],
+      allergies: [],
+      allergiesConfirmed: true,
+      dietaryDeclaration: {
+        confirmed: true,
+        specifiedCategories: [
+          'allergies',
+          'intolerances',
+          'avoidedFoods',
+          'otherRestrictions',
+        ],
+        intolerances: [],
+      },
+    });
+    const snapshot = await s.builder.build('user-id', referenceDate);
+    expect(snapshot.nutrition.foodIntolerances).toMatchObject({
+      status: 'KNOWN',
+      value: [],
+      sources: ['ACTIVATION_ONBOARDING'],
+    });
+    expect(snapshot.restrictions.medicalConditions.status).not.toBe('KNOWN');
+  });
+
+  it.each([true, false])(
+    'reuses only the same completed historical dietary declaration (matching=%s)',
+    async (matching) => {
+      const user = userRecord();
+      user.nutritionProfile.restrictions = [];
+      user.fitnessProfile.foodRestrictions = [];
+      const completedAt = '2026-07-14T12:00:00.000Z';
+      const s = await subject(user);
+      s.prisma.conversationMemory.findUnique.mockImplementation(
+        (input: {
+          where: { userId_memoryType_sourceKey: { memoryType: string } };
+        }) =>
+          Promise.resolve({
+            userId: 'user-id',
+            content:
+              input.where.userId_memoryType_sourceKey.memoryType === 'LONG_TERM'
+                ? { restrictions: [], completedAt }
+                : {
+                    status: 'COMPLETED',
+                    currentState: 'PROFILE_COMPLETED',
+                    completedAt: matching
+                      ? completedAt
+                      : '2026-07-13T12:00:00.000Z',
+                    dietary: {
+                      status: 'CONFIRMED',
+                      specifiedCategories: [
+                        'allergies',
+                        'intolerances',
+                        'avoidedFoods',
+                        'otherRestrictions',
+                      ],
+                    },
+                  },
+          }),
+      );
+      const snapshot = await s.builder.build('user-id', referenceDate);
+      if (matching)
+        expect(snapshot.nutrition.foodIntolerances).toMatchObject({
+          status: 'KNOWN',
+          value: [],
+        });
+      else
+        expect(snapshot.nutrition.foodIntolerances?.status).not.toBe('KNOWN');
+    },
+  );
+
+  it('projects a positive intolerance already recorded in NutritionProfile', async () => {
+    const s = await subject();
+    const snapshot = await s.builder.build('user-id', referenceDate);
+    expect(snapshot.nutrition.foodIntolerances).toMatchObject({
+      status: 'KNOWN',
+      value: [{ type: 'INTOLERANCE', description: 'Sem lactose' }],
+    });
+  });
+
   it('consolidates known, inferred and current-plan data without changing its provenance', async () => {
     const test = await subject();
     const snapshot = await test.builder.build('user-id', referenceDate);
@@ -444,7 +528,10 @@ describe('CoachProfileSnapshotBuilder', () => {
     });
     expect(snapshot.nutrition.foodIntolerances).toMatchObject({
       status: COACH_PROFILE_KNOWLEDGE_STATUS.REQUIRES_CONFIRMATION,
-      value: [{ type: 'INTOLERANCE', description: 'LACTOSE' }],
+      value: [
+        { type: 'INTOLERANCE', description: 'Sem lactose' },
+        { type: 'INTOLERANCE', description: 'LACTOSE' },
+      ],
     });
     expect(Object.isFrozen(snapshot.training.preferredModality)).toBe(true);
     expect(Object.isFrozen(snapshot.nutrition.foodIntolerances)).toBe(true);

@@ -310,7 +310,15 @@ export function projectWorkoutHeading(
     normalize(text) === `sessao tecnica ${sequence}`
   )
     return `Sessão técnica ${sequence}`;
-  return headings.has(normalize(text)) ? text.trim() : fallback;
+  const muscle =
+    '(?:peito|peitoral|peitorais|costas|dorsais|biceps|triceps|ombros|deltoides|pernas|quadriceps|posteriores|gluteos|panturrilhas|abdomen|core|superiores|inferiores)';
+  const muscleFocus = new RegExp(
+    `^${muscle}(?:\\s*(?:e|\\+|/|,)\\s*${muscle}){0,4}$`,
+    'u',
+  );
+  return headings.has(normalize(text)) || muscleFocus.test(normalize(text))
+    ? text.trim()
+    : fallback;
 }
 
 export interface WorkoutPublicActivityProjection {

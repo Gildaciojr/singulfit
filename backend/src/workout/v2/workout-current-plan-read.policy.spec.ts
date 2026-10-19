@@ -10,6 +10,8 @@ describe('isWorkoutCurrentPlanRead', () => {
     'Como está meu plano de treino ativo?',
     'Status do meu treino',
     'Meu treino',
+    'Próximo treino',
+    'Meu próximo treino',
     'Sessão 1',
     'Mostre a sessão 7',
     'E a sessão três',
@@ -19,6 +21,8 @@ describe('isWorkoutCurrentPlanRead', () => {
 
   it.each([
     'quero um novo treino',
+    'crie meu próximo treino',
+    'troque meu próximo treino',
     'gere outro treino',
     'troque meu treino',
     'adapte meu treino',

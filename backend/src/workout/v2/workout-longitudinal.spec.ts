@@ -1,4 +1,5 @@
-import { WORKOUT_PLANNING_V2_PROMPT } from './workout-planning-v2.prompt.definition';
+import { WORKOUT_PLANNING_V2_PROMPT_V13 as WORKOUT_PLANNING_V2_PROMPT } from './workout-planning-v2.prompt.definition';
+import { createHash } from 'node:crypto';
 import { WorkoutPromptActivationService } from './workout-prompt-activation.service';
 import { GenerateWorkoutPlanV2InputBuilder } from './generate-workout-plan-v2-input.builder';
 import type { CurrentWorkoutPlanReaderService } from './current-workout-plan-reader.service';
@@ -166,7 +167,7 @@ describe('Workout longitudinal history', () => {
     expect(strategy.personalizationFactors).toContain('PROGRESS_EVIDENCE');
     expect(strategy.sessionFocuses).toEqual([]);
   });
-  it('F: sends canonical history and deterministic strategy to the OpenAI boundary', async () => {
+  it('F: resumes historical V13 with canonical history and its deterministic strategy', async () => {
     const subject = setup('user-id', [
       {
         userId: 'user-id',
@@ -175,21 +176,37 @@ describe('Workout longitudinal history', () => {
         adherenceScore: 30,
       },
     ]);
-    const input = (
+    const built = (
       await subject.build('Refaça meu treino', {
         recognizedContext: historicalWorkoutContext,
       })
     ).generationInput;
+    const input = {
+      ...built,
+      currentRequest: {
+        text: built.currentRequest?.text ?? 'Refaça meu treino',
+        requestId: 'historical-v13-history',
+      },
+    };
+    const historicalJob = {
+      id: 'job-id',
+      promptVersionId: 'prompt-id',
+      promptVersion: {
+        version: WORKOUT_PLANNING_V2_PROMPT.version,
+        name: WORKOUT_PLANNING_V2_PROMPT.name,
+      },
+      status: 'PENDING',
+    };
+    const historicalKey = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:13:ai-first-v10-weekday-v1:request:historical-v13-history`).digest('hex')}`;
     const ai = {
-      createStandaloneJob: jest.fn().mockResolvedValue({
-        id: 'job-id',
-        promptVersionId: 'prompt-id',
-        promptVersion: {
-          version: WORKOUT_PLANNING_V2_PROMPT.version,
-          name: WORKOUT_PLANNING_V2_PROMPT.name,
-        },
-        status: 'PENDING',
-      }),
+      findWorkoutOperation: jest.fn((userId: string, key: string) =>
+        Promise.resolve(
+          userId === input.userId && key === historicalKey
+            ? historicalJob
+            : null,
+        ),
+      ),
+      createStandaloneJob: jest.fn(),
       runTextJob: jest
         .fn()
         .mockRejectedValue(new Error('controlled OpenAI boundary')),
@@ -212,6 +229,7 @@ describe('Workout longitudinal history', () => {
       'controlled OpenAI boundary',
     );
     expect(ai.runTextJob).toHaveBeenCalledTimes(1);
+    expect(ai.createStandaloneJob).not.toHaveBeenCalled();
     const payload = JSON.parse(ai.runTextJob.mock.calls[0][1].input) as {
       context: WorkoutPlanningContext;
       strategy: WorkoutPlanningStrategy;
@@ -225,7 +243,7 @@ describe('Workout longitudinal history', () => {
     expect(payload.strategy.sessionFocuses).toEqual([]);
     expect(
       payload.strategy.progressionPolicy.maximumWeeklyIncreasePercent,
-    ).toBe(100);
+    ).toBe(10);
   });
 
   it('keeps saved energy and feedback without manufacturing workout performance', async () => {

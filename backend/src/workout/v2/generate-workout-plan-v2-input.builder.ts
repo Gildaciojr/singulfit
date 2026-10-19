@@ -839,7 +839,10 @@ export class GenerateWorkoutPlanV2InputBuilder {
   ): WorkoutPlanningValue<readonly WorkoutEquipment[]> | undefined {
     const terms: Array<readonly [WorkoutEquipment, RegExp]> = [
       ['DUMBBELL', /\b(halteres?|dumbbells?)\b/u],
-      ['RESISTANCE_BAND', /\b(elastico|faixa elastica|resistance band)\b/u],
+      [
+        'RESISTANCE_BAND',
+        /\b(elasticos?|faixas? elasticas?|resistance bands?)\b/u,
+      ],
       ['KETTLEBELL', /\bkettlebell\b/u],
       ['PULL_UP_BAR', /\bbarra fixa\b/u],
       ['BARBELL', /\bbarra(?! fixa)(?: olimpica)?\b/u],

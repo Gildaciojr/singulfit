@@ -1,4 +1,4 @@
-import { WORKOUT_PLANNING_V2_PROMPT } from './workout-planning-v2.prompt.definition';
+import { WORKOUT_PLANNING_V2_PROMPT_V12 as WORKOUT_PLANNING_V2_PROMPT } from './workout-planning-v2.prompt.definition';
 import { WorkoutPromptActivationService } from './workout-prompt-activation.service';
 import { AIJobStatus } from '@prisma/client';
 import { AIService } from '../../ai/ai.service';

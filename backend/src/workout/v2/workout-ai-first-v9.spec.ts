@@ -39,10 +39,11 @@ import { WorkoutPlanningSafetyService } from './workout-planning-safety.service'
 import { WorkoutPlanV2Validator } from './workout-plan-v2.validator';
 import { WorkoutPlanningEngineV2Service } from './workout-planning-engine-v2.service';
 import {
-  WORKOUT_PLANNING_V2_PROMPT,
+  WORKOUT_PLANNING_V2_PROMPT_V12 as WORKOUT_PLANNING_V2_PROMPT,
   WORKOUT_PLANNING_V2_PROMPT_V9,
   WORKOUT_PLANNING_V2_PROMPT_V10,
   WORKOUT_PLANNING_V2_PROMPT_V11,
+  WORKOUT_PLANNING_V2_PROMPT_V12,
 } from './workout-planning-v2.prompt.definition';
 import {
   durableTextOperation,
@@ -64,6 +65,12 @@ import {
   qualitySession,
   strength,
 } from './workout-quality.fixtures';
+import { homeIncidentCandidate } from './workout-home-incident.fixtures';
+import {
+  realReplayCandidateOutput,
+  realReplayPrepared,
+} from './workout-real-replay-p01.fixtures';
+import { controlledWorkoutReplayRepair } from './workout-real-replay-p01-repair.fixtures';
 
 interface StoredJob {
   id: string;
@@ -77,6 +84,7 @@ interface StoredJob {
         | typeof WORKOUT_PLANNING_V2_PROMPT_V9
         | typeof WORKOUT_PLANNING_V2_PROMPT_V10
         | typeof WORKOUT_PLANNING_V2_PROMPT_V11
+        | typeof WORKOUT_PLANNING_V2_PROMPT_V12
       ) & { id: string; prompt: string });
   providerResponseId?: string | null;
   status: AIJobStatus;
@@ -1057,14 +1065,16 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
   );
   async function seedHistoricalJob(
     s: Awaited<ReturnType<typeof subject>>,
-    version: 9 | 10 | 11 = 9,
+    version: 9 | 10 | 11 | 12 = 9,
   ) {
     const definition =
       version === 9
         ? WORKOUT_PLANNING_V2_PROMPT_V9
         : version === 10
           ? WORKOUT_PLANNING_V2_PROMPT_V10
-          : WORKOUT_PLANNING_V2_PROMPT_V11;
+          : version === 11
+            ? WORKOUT_PLANNING_V2_PROMPT_V11
+            : WORKOUT_PLANNING_V2_PROMPT_V12;
     const prepared = s.engine.prepare({
       ...s.input,
       recognizedContext:
@@ -1088,24 +1098,36 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
           schemaVersion: 2,
           currentRequest: s.input.currentRequest ?? { text: '' },
           context: prepared.context,
-          strategy: prepared.strategy
-            ? {
-                ...prepared.strategy,
-                intensityPolicy: {
-                  ...prepared.strategy.intensityPolicy,
-                  exactLoadAllowed: false,
-                  exactPaceAllowed: false,
-                  exactPowerAllowed: false,
-                  exactHeartRateAllowed: undefined,
-                },
-              }
-            : null,
+          strategy:
+            version === 12
+              ? prepared.strategy
+              : prepared.strategy
+                ? {
+                    ...prepared.strategy,
+                    intensityPolicy: {
+                      ...prepared.strategy.intensityPolicy,
+                      exactLoadAllowed: false,
+                      exactPaceAllowed: false,
+                      exactPowerAllowed: false,
+                      exactHeartRateAllowed: undefined,
+                    },
+                  }
+                : null,
           safetyPolicy: {
             noDiagnosis: true,
             noRehabilitation: true,
-            noExactLoad: true,
-            noExactPace: true,
-            noExactPower: true,
+            noExactLoad:
+              version === 12
+                ? !prepared.strategy?.intensityPolicy.exactLoadAllowed
+                : true,
+            noExactPace:
+              version === 12
+                ? !prepared.strategy?.intensityPolicy.exactPaceAllowed
+                : true,
+            noExactPower:
+              version === 12
+                ? !prepared.strategy?.intensityPolicy.exactPowerAllowed
+                : true,
           },
         });
     const revision =
@@ -1287,7 +1309,42 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
     expect(s.gateway.startBackgroundTextResponse).not.toHaveBeenCalled();
     expect(s.jobStore.create).toHaveBeenCalledTimes(1);
   });
-  it('uses V12 for a new no-requestId operation when historical V10/V9 are absent', async () => {
+  it.each([null, 'request-id'])(
+    'preserves V12 operation, prompt and completed replay under V13 with requestId=%s',
+    async (requestId) => {
+      const s = await subject(
+        'Monte musculação 3x',
+        [plan('GYM_STRENGTH', 3)],
+        {},
+        [],
+        [],
+        requestId,
+      );
+      const job = await seedHistoricalJob(s, 12);
+      const generated = await s.engine.generateCandidate(s.input);
+      expect(generated.aiJobId).toBe(job.id);
+      expect(
+        s.gateway.startBackgroundTextResponse.mock.calls[0][0].instructions,
+      ).toBe(WORKOUT_PLANNING_V2_PROMPT_V12.instructions);
+      await s.complete(generated);
+      expect((await s.engine.generateCandidate(s.input)).status).toBe(
+        'ALREADY_COMPLETED',
+      );
+      expect(s.gateway.startBackgroundTextResponse).toHaveBeenCalledTimes(1);
+      expect(s.jobStore.create).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('does not reopen the failed V12 canary under a new prompt version', async () => {
+    const s = await subject('Monte meu treino em casa', []);
+    const job = await seedHistoricalJob(s, 12);
+    job.status = AIJobStatus.FAILED;
+    await expect(s.engine.generateCandidate(s.input)).rejects.toThrow(
+      'já falhou',
+    );
+    expect(s.gateway.startBackgroundTextResponse).not.toHaveBeenCalled();
+    expect(s.jobStore.create).toHaveBeenCalledTimes(1);
+  });
+  it('uses V12 for a new unauthorized no-requestId operation when historical operations are absent', async () => {
     const s = await subject(
       'Monte Crossfit 3x, segunda, quarta e sexta',
       [plan('CROSSFIT', 3)],
@@ -1597,6 +1654,218 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
       expect(s.confirmed).toHaveBeenCalledTimes(1);
     },
   );
+  it('P0.1 preserves the quality-policy identity on replay and leaves unmarked historical completions compatible', async () => {
+    const base = plan('GYM_STRENGTH', 1);
+    const candidate = {
+      ...base,
+      sessions: base.sessions.map((session) => ({
+        ...session,
+        blocks: session.blocks.map((block) =>
+          block.type === 'STRENGTH'
+            ? { ...block, activities: block.activities.slice(0, 1) }
+            : block,
+        ),
+      })),
+    };
+    const s = await subject('Monte musculação 1 vez por semana', [candidate], {
+      weeklyFrequency: knownDatum(1),
+    });
+    const generated = await s.engine.generateCandidate(s.input);
+    expect(generated.storedResult.programmingQualityPolicy).toBe(
+      'GYM_CONTEXTUAL_P01',
+    );
+    expect(generated.output.validation.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'GYM_PREPARATION_DOMINATES',
+        severity: 'WARNING',
+      }),
+    );
+    await s.complete(generated);
+    expect(
+      (await s.engine.generateCandidate(s.input)).output.validation,
+    ).toEqual(generated.output.validation);
+    const job = s.job();
+    if (
+      !job ||
+      !job.result ||
+      typeof job.result !== 'object' ||
+      Array.isArray(job.result)
+    )
+      throw new Error('Completed fixture missing');
+    const historical = { ...job.result };
+    delete historical.programmingQualityPolicy;
+    job.result = historical;
+    const replay = await s.engine.generateCandidate(s.input);
+    expect(replay.status).toBe('ALREADY_COMPLETED');
+    expect(
+      replay.output.validation.issues.some(
+        (issue) => issue.code === 'GYM_PREPARATION_DOMINATES',
+      ),
+    ).toBe(false);
+    expect(s.gateway.createTextResponse).toHaveBeenCalledTimes(1);
+    expect(s.confirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it('P0.1: invokes one bounded repair for the real anonymized candidate and its frozen one-session context', async () => {
+    const original = new WorkoutPlanV2Parser().parse(realReplayCandidateOutput);
+    const s = await subject('Monte meu treino em casa', [
+      original,
+      controlledWorkoutReplayRepair(),
+    ]);
+    jest.spyOn(s.engine, 'prepare').mockReturnValue(realReplayPrepared);
+    await seedHistoricalJob(s, 12);
+    const result = await s.engine.generateCandidate(s.input);
+    expect(result.output.validation.status).not.toBe('INVALID');
+    expect(result.output.sessions).toHaveLength(1);
+    expect(result.output.strategy.authorizedEquipment).toEqual(['BODYWEIGHT']);
+    expect(s.gateway.createTextResponse).toHaveBeenCalledTimes(2);
+    const replayRepairPayload = JSON.parse(
+      s.gateway.createTextResponse.mock.calls[1][0].input,
+    ) as { repair: { validationIssues: readonly { severity: string }[] } };
+    expect(
+      replayRepairPayload.repair.validationIssues.filter(
+        (issue) => issue.severity === 'ERROR',
+      ),
+    ).toHaveLength(4);
+    await s.complete(result);
+    expect(s.job()?.status).toBe('COMPLETED');
+    expect(s.reserved).toHaveBeenCalledTimes(1);
+    expect(s.confirmed).toHaveBeenCalledTimes(1);
+    expect(s.usageRows[0].totalTokens).toBe(242);
+    await s.engine.generateCandidate(s.input);
+    expect(s.gateway.createTextResponse).toHaveBeenCalledTimes(2);
+  });
+
+  it('P0: repairs synthetic mixed home structure/unit/key errors once, persists three weekdays and replays without another generation', async () => {
+    const valid = homeIncidentCandidate();
+    const invalid: GeneratedWorkoutPlanV2Candidate = {
+      ...valid,
+      sessions: valid.sessions.map((session, index) =>
+        index !== 0
+          ? session
+          : {
+              ...session,
+              blocks: session.blocks.map((block) =>
+                block.type !== 'STRENGTH'
+                  ? block
+                  : {
+                      ...block,
+                      work: {
+                        format: 'INTERVAL',
+                        durationSeconds: 120,
+                        rounds: 2,
+                        intervalSeconds: 30,
+                        movementActivityKeys: ['missing'],
+                      },
+                      activities: block.activities.map((item, activityIndex) =>
+                        item.kind !== 'STRENGTH' || activityIndex >= 2
+                          ? item
+                          : {
+                              ...item,
+                              activityKey:
+                                activityIndex < 2
+                                  ? 'agachamento_curto'
+                                  : item.activityKey,
+                              repetitions: '8-12 s',
+                            },
+                      ),
+                    },
+              ),
+            },
+      ),
+    };
+    const s = await subject(
+      'Monte um treino em casa 3 vezes na semana',
+      [invalid, valid],
+      {
+        preferredModality: knownDatum('HOME_WORKOUT'),
+        environment: knownDatum('HOME'),
+        weeklyFrequency: knownDatum(3),
+        sessionDurationMinutes: knownDatum(40),
+        experienceLevel: knownDatum('BEGINNER'),
+        availableEquipment: knownDatum(['BODYWEIGHT']),
+      },
+      [],
+      ['MONDAY', 'WEDNESDAY', 'FRIDAY'],
+    );
+    await seedHistoricalJob(s, 12);
+    const generated = await s.engine.generateCandidate(s.input);
+    expect(generated.output.validation.status).not.toBe('INVALID');
+    expect(generated.output.sessions.map((session) => session.weekday)).toEqual(
+      ['MONDAY', 'WEDNESDAY', 'FRIDAY'],
+    );
+    expect(
+      generated.output.sessions
+        .flatMap((session) =>
+          session.blocks.flatMap((block) => block.activities),
+        )
+        .every((item) =>
+          item.equipment.every((equipment) => equipment === 'BODYWEIGHT'),
+        ),
+    ).toBe(true);
+    const repair = JSON.parse(
+      s.gateway.createTextResponse.mock.calls[1][0].input,
+    ).repair;
+    for (const code of [
+      'WORK_STRUCTURE_INVALID',
+      'DUPLICATE_KEY',
+      'INVALID_PARAMETER',
+    ])
+      expect(repair.validationIssues).toContainEqual(
+        expect.objectContaining({ code }),
+      );
+    await s.complete(generated);
+    expect(s.job()?.status).toBe('COMPLETED');
+    expect(s.reserved).toHaveBeenCalledTimes(1);
+    expect(s.confirmed).toHaveBeenCalledTimes(1);
+    expect(s.usageRows[0].totalTokens).toBe(242);
+    await s.engine.generateCandidate(s.input);
+    expect(s.gateway.createTextResponse).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails a second representation-invalid candidate without a third provider call or terminal-job resurrection', async () => {
+    const valid = homeIncidentCandidate();
+    const invalid = {
+      ...valid,
+      sessions: valid.sessions.map((session) => ({
+        ...session,
+        blocks: session.blocks.map((block) => ({
+          ...block,
+          activities: block.activities.map((activity, index) =>
+            activity.kind === 'STRENGTH' && index === 0
+              ? { ...activity, repetitions: '8-12 s' }
+              : activity,
+          ),
+        })),
+      })),
+    };
+    const s = await subject(
+      'Monte um treino em casa 3x',
+      [invalid, invalid],
+      {
+        preferredModality: knownDatum('HOME_WORKOUT'),
+        environment: knownDatum('HOME'),
+        weeklyFrequency: knownDatum(3),
+        sessionDurationMinutes: knownDatum(40),
+        experienceLevel: knownDatum('BEGINNER'),
+        availableEquipment: knownDatum(['BODYWEIGHT']),
+      },
+      [],
+      ['MONDAY', 'WEDNESDAY', 'FRIDAY'],
+    );
+    await expect(s.engine.generateCandidate(s.input)).rejects.toThrow(
+      'INVALID_PARAMETER',
+    );
+    expect(s.job()?.status).toBe('FAILED');
+    expect(s.gateway.createTextResponse).toHaveBeenCalledTimes(2);
+    expect(s.reserved).toHaveBeenCalledTimes(1);
+    expect(s.confirmed).not.toHaveBeenCalled();
+    await expect(s.engine.generateCandidate(s.input)).rejects.toThrow(
+      'já falhou',
+    );
+    expect(s.gateway.createTextResponse).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a genuine prescription conflict terminal instead of repairing generic INVALID_PARAMETER', async () => {
     const base = plan('GYM_STRENGTH', 3);
     const candidate = {
@@ -1846,6 +2115,7 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
       [],
       ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
     );
+    await seedHistoricalJob(s, 12);
     const result = await s.engine.generateCandidate(s.input);
     const repairPayload: {
       repair: {

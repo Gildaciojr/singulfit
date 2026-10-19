@@ -5,6 +5,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { getEncoding } from 'js-tiktoken';
+import {
+  LOCAL_CANARY_LIMITS,
+  OpenAILocalCanaryGuard,
+} from './openai-local-canary.guard';
 import {
   OpenAIJsonSchema,
   OpenAIModelCapability,
@@ -18,9 +23,19 @@ const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
 
 @Injectable()
 export class OpenAIGateway {
-  constructor(private readonly configService: ConfigService) {}
+  private readonly canary: OpenAILocalCanaryGuard;
+  private canaryEncoding?: import('js-tiktoken').Tiktoken;
+  constructor(private readonly configService: ConfigService) {
+    this.canary = new OpenAILocalCanaryGuard(configService);
+  }
 
-  getRequestedTextModel(): string {
+  getRequestedTextModel(schemaName?: string): string {
+    if (schemaName === 'workout_weekly_program_v15') {
+      const workout = this.configService
+        .get<string>('OPENAI_WORKOUT_MODEL')
+        ?.trim();
+      if (workout) return workout;
+    }
     return this.getModel('TEXT');
   }
 
@@ -28,11 +43,25 @@ export class OpenAIGateway {
   async startBackgroundTextResponse(
     request: OpenAITextRequest,
   ): Promise<string> {
-    const model = this.getRequestedTextModel();
+    const model = this.getRequestedTextModel(request.jsonSchema?.name);
     if (request.expectedModel && request.expectedModel !== model)
       throw new ServiceUnavailableException(
         'Durable repair model configuration changed',
       );
+    const body: Record<string, unknown> = {
+      model,
+      instructions: this.requireText(request.instructions, 'Instruções'),
+      input: this.requireText(request.input, 'Entrada'),
+      background: true,
+      store: true,
+      ...(request.jsonSchema
+        ? { text: { format: this.createJsonSchemaFormat(request.jsonSchema) } }
+        : {}),
+      metadata: { ai_job_id: request.requestId },
+    };
+    const reservation = this.canary.enabled()
+      ? await this.prepareCanary(request.requestId, body)
+      : null;
     const response = await fetch(OPENAI_RESPONSES_URL, {
       method: 'POST',
       headers: {
@@ -40,19 +69,7 @@ export class OpenAIGateway {
         'Content-Type': 'application/json',
         'X-Client-Request-Id': request.requestId,
       },
-      body: JSON.stringify({
-        model,
-        instructions: this.requireText(request.instructions, 'Instruções'),
-        input: this.requireText(request.input, 'Entrada'),
-        background: true,
-        store: true,
-        ...(request.jsonSchema
-          ? {
-              text: { format: this.createJsonSchemaFormat(request.jsonSchema) },
-            }
-          : {}),
-        metadata: { ai_job_id: request.requestId },
-      }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(this.requestTimeout(request.timeoutMs)),
     });
     const payload = await this.readJson(response);
@@ -65,6 +82,7 @@ export class OpenAIGateway {
       throw new BadGatewayException(
         'Background response creation was not acknowledged',
       );
+    if (reservation) await this.canary.acknowledge(reservation, payload.id);
     return payload.id;
   }
 
@@ -73,6 +91,12 @@ export class OpenAIGateway {
   ): Promise<OpenAIBackgroundResponse> {
     if (!/^resp_[a-zA-Z0-9_-]+$/u.test(responseId))
       throw new BadRequestException('Invalid provider response identity');
+    if (this.canary.enabled()) {
+      this.canary.assertConfiguration(
+        this.getRequestedTextModel('workout_weekly_program_v15'),
+      );
+      await this.canary.assertOwned(responseId);
+    }
     const response = await fetch(
       `${OPENAI_RESPONSES_URL}/${encodeURIComponent(responseId)}`,
       {
@@ -95,11 +119,22 @@ export class OpenAIGateway {
       status !== 'incomplete'
     )
       throw new BadGatewayException('Invalid background response status');
+    const result =
+      status === 'completed' || this.isRecord(payload.usage)
+        ? this.parseResponse(payload, status !== 'completed')
+        : undefined;
+    if (
+      this.canary.enabled() &&
+      result &&
+      status !== 'queued' &&
+      status !== 'in_progress'
+    )
+      await this.canary.finish(responseId, result);
     return {
       responseId,
       status,
       ...(status === 'completed' || this.isRecord(payload.usage)
-        ? { result: this.parseResponse(payload, status !== 'completed') }
+        ? { result }
         : {}),
     };
   }
@@ -107,6 +142,12 @@ export class OpenAIGateway {
   async cancelTextResponse(responseId: string): Promise<void> {
     if (!/^resp_[a-zA-Z0-9_-]+$/u.test(responseId))
       throw new BadRequestException('Invalid provider response identity');
+    if (this.canary.enabled()) {
+      this.canary.assertConfiguration(
+        this.getRequestedTextModel('workout_weekly_program_v15'),
+      );
+      await this.canary.assertOwned(responseId);
+    }
     const response = await fetch(
       `${OPENAI_RESPONSES_URL}/${encodeURIComponent(responseId)}/cancel`,
       {
@@ -188,7 +229,25 @@ export class OpenAIGateway {
     },
   ): Promise<OpenAIResponseResult> {
     const apiKey = this.getRequiredConfig('OPENAI_API_KEY');
-    const model = this.getModel(capability);
+    const model =
+      capability === 'TEXT'
+        ? this.getRequestedTextModel(request.text?.format.name)
+        : this.getModel(capability);
+    const body: Record<string, unknown> = {
+      model,
+      instructions: request.instructions,
+      input: request.input,
+      text: request.text,
+      store: false,
+      metadata: { ai_job_id: request.requestId },
+    };
+    if (this.canary.enabled() && capability !== 'TEXT')
+      throw new ServiceUnavailableException(
+        'Local Workout canary only accepts text',
+      );
+    const reservation = this.canary.enabled()
+      ? await this.prepareCanary(request.requestId, body)
+      : null;
     let response: Response;
 
     try {
@@ -200,16 +259,7 @@ export class OpenAIGateway {
           Accept: 'application/json',
           'X-Client-Request-Id': request.requestId,
         },
-        body: JSON.stringify({
-          model,
-          instructions: request.instructions,
-          input: request.input,
-          text: request.text,
-          store: false,
-          metadata: {
-            ai_job_id: request.requestId,
-          },
-        }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(request.timeoutMs),
       });
     } catch {
@@ -227,7 +277,100 @@ export class OpenAIGateway {
       );
     }
 
-    return this.parseResponse(payload);
+    if (reservation && this.isRecord(payload) && typeof payload.id === 'string')
+      await this.canary.acknowledge(reservation, payload.id);
+    if (
+      reservation &&
+      this.isRecord(payload) &&
+      payload.status !== 'completed'
+    ) {
+      if (
+        typeof payload.status === 'string' &&
+        ['incomplete', 'failed', 'cancelled'].includes(payload.status) &&
+        this.isRecord(payload.usage)
+      )
+        await this.canary.finish(
+          String(payload.id),
+          this.parseResponse(payload, true),
+        );
+      throw new BadGatewayException(
+        'Canary response incomplete; partial plan rejected',
+      );
+    }
+    const result = this.parseResponse(payload);
+    if (reservation) await this.canary.finish(result.responseId, result);
+    return result;
+  }
+
+  private async prepareCanary(
+    requestId: string,
+    body: Record<string, unknown>,
+  ): Promise<string | null> {
+    if (!this.canary.enabled()) return null;
+    const model = String(body.model);
+    const key = this.getRequiredConfig('OPENAI_API_KEY');
+    this.canary.assertConfiguration(model);
+    if (
+      !this.isRecord(body.text) ||
+      !this.isRecord(body.text.format) ||
+      ![
+        'workout_plan_v2_v12',
+        'workout_plan_v2_v13',
+        'workout_plan_draft_v14',
+        'workout_weekly_program_v15',
+      ].includes(String(body.text.format.name)) ||
+      typeof body.input !== 'string'
+    )
+      throw new ServiceUnavailableException(
+        'Local canary requires the versioned V12/V13 text schema',
+      );
+    this.canaryEncoding ??= getEncoding('o200k_base');
+    const localTokens = this.canaryEncoding.encode(
+      JSON.stringify({
+        instructions: body.instructions,
+        input: body.input,
+        text: body.text,
+      }),
+      [],
+    ).length;
+    if (localTokens > LOCAL_CANARY_LIMITS.inputTokens)
+      throw new ServiceUnavailableException(
+        'Local canary input exceeds 32000 tokens',
+      );
+    body.max_output_tokens = LOCAL_CANARY_LIMITS.outputTokens;
+    body.service_tier = 'default';
+    body.truncation = 'disabled';
+    if (model === 'gpt-5.4') body.reasoning = { effort: 'medium' };
+    // Authoritative full-input count includes instructions and Structured Outputs.
+    // No generation is attempted on a count error or an over-limit request.
+    const counted = await fetch(`${OPENAI_RESPONSES_URL}/input_tokens`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        instructions: body.instructions,
+        input: body.input,
+        text: body.text,
+      }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    const count = await this.readJson(counted);
+    if (
+      !counted.ok ||
+      !this.isRecord(count) ||
+      count.object !== 'response.input_tokens' ||
+      !this.isNonNegativeInteger(count.input_tokens) ||
+      Number(count.input_tokens) > LOCAL_CANARY_LIMITS.inputTokens
+    )
+      throw new ServiceUnavailableException(
+        'Canary input token count failed or exceeds 32000; creation blocked',
+      );
+    // Count failures cannot create pending financial state. Only a confirmed
+    // count reaches the durable, atomic reservation immediately before creation.
+    return this.canary.reserve(requestId, model);
   }
 
   private parseResponse(
@@ -258,13 +401,43 @@ export class OpenAIGateway {
       );
     }
 
+    let outputText = '';
+    if (!allowEmptyOutput) {
+      try {
+        outputText = this.extractOutputText(payload);
+      } catch (error: unknown) {
+        // Preserve billable usage on a malformed canary completion. The Workout
+        // parser still rejects the empty candidate; no partial plan is accepted.
+        if (!this.canary.enabled()) throw error;
+      }
+    }
     return {
       responseId: payload.id,
       model: payload.model,
-      outputText: allowEmptyOutput ? '' : this.extractOutputText(payload),
+      outputText,
       promptTokens,
       completionTokens,
       totalTokens,
+      ...(this.isRecord(payload.usage.output_tokens_details) &&
+      this.isNonNegativeInteger(
+        payload.usage.output_tokens_details.reasoning_tokens,
+      )
+        ? {
+            reasoningTokens: Number(
+              payload.usage.output_tokens_details.reasoning_tokens,
+            ),
+          }
+        : {}),
+      ...(this.isRecord(payload.usage.input_tokens_details) &&
+      this.isNonNegativeInteger(
+        payload.usage.input_tokens_details.cached_tokens,
+      )
+        ? {
+            cachedInputTokens: Number(
+              payload.usage.input_tokens_details.cached_tokens,
+            ),
+          }
+        : {}),
     };
   }
 

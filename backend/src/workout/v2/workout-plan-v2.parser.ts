@@ -206,9 +206,9 @@ export class WorkoutPlanV2Parser {
         : {}),
       sequence: this.integer(item.sequence, 1, 7, 'sequence'),
       label: this.text(item.label, 'label'),
-      estimatedDurationMinutes: this.integer(
+      estimatedDurationMinutes: this.finiteNumber(
         item.estimatedDurationMinutes,
-        1,
+        1 / 60,
         300,
         'estimatedDurationMinutes',
       ),
@@ -245,9 +245,9 @@ export class WorkoutPlanV2Parser {
         : { work: item.work === null ? null : this.blockWork(item.work) }),
       type: this.oneOf(item.type, BLOCKS, 'block.type'),
       title: this.text(item.title, 'block.title'),
-      estimatedDurationMinutes: this.integer(
+      estimatedDurationMinutes: this.finiteNumber(
         item.estimatedDurationMinutes,
-        1,
+        1 / 60,
         180,
         'block.duration',
       ),
@@ -465,7 +465,12 @@ export class WorkoutPlanV2Parser {
         ...base,
         kind,
         mode: this.oneOf(item.mode, ['RUN', 'WALK', 'CYCLE'], 'mode'),
-        durationMinutes: this.integer(item.durationMinutes, 1, 300, 'duration'),
+        durationMinutes: this.finiteNumber(
+          item.durationMinutes,
+          1 / 60,
+          300,
+          'duration',
+        ),
         distanceKm: this.nullableNumber(item.distanceKm, 0, 500, 'distance'),
         intensity: this.oneOf(
           item.intensity,
@@ -512,7 +517,7 @@ export class WorkoutPlanV2Parser {
       ),
       conditionCode: this.text(item.conditionCode, 'condition'),
       actionCode: this.text(item.actionCode, 'action'),
-      maximumChangePercent: this.integer(
+      maximumChangePercent: this.finiteNumber(
         item.maximumChangePercent,
         0,
         100,
@@ -586,6 +591,22 @@ export class WorkoutPlanV2Parser {
     if (
       typeof value !== 'number' ||
       !Number.isInteger(value) ||
+      value < min ||
+      value > max
+    )
+      this.invalid(path);
+    return value;
+  }
+  /** V14 derives minutes/percentages arithmetically; historical integers remain valid. */
+  private finiteNumber(
+    value: unknown,
+    min: number,
+    max: number,
+    path: string,
+  ): number {
+    if (
+      typeof value !== 'number' ||
+      !Number.isFinite(value) ||
       value < min ||
       value > max
     )

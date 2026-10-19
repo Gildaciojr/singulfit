@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { PrismaService } from '../../prisma/prisma.service';
 import { WorkoutPromptActivationService } from './workout-prompt-activation.service';
 import {
   PromptService,
@@ -18,9 +21,47 @@ import {
   WORKOUT_PLANNING_V2_PROMPT_V10,
   WORKOUT_PLANNING_V2_PROMPT_V11,
   WORKOUT_PLANNING_V2_PROMPT_V12,
+  WORKOUT_PLANNING_V2_PROMPT_V15,
 } from './workout-planning-v2.prompt.definition';
 
 describe('workout planning prompt rollout', () => {
+  async function authorizationPolicy(config: ConfigService) {
+    const module = await Test.createTestingModule({
+      providers: [
+        WorkoutPromptActivationService,
+        { provide: PromptService, useValue: {} },
+        { provide: PrismaService, useValue: {} },
+        { provide: ConfigService, useValue: config },
+      ],
+    }).compile();
+    return module.get(WorkoutPromptActivationService);
+  }
+  it.each([
+    {},
+    { WORKOUT_V15_ROLLOUT_MODE: 'OFF', WORKOUT_V15_ALLOWED_USER_IDS: 'alice' },
+    { WORKOUT_V15_ROLLOUT_MODE: 'ALL', WORKOUT_V15_ALLOWED_USER_IDS: 'alice' },
+    { WORKOUT_V15_ROLLOUT_MODE: 'ALLOWLIST', WORKOUT_V15_ALLOWED_USER_IDS: '' },
+  ])(
+    'fails closed with absent, disabled or invalid rollout: %j',
+    async (values) => {
+      const policy = await authorizationPolicy(new ConfigService(values));
+      expect(policy.isV15Authorized('alice')).toBe(false);
+      expect(policy.isV15Authorized('bob')).toBe(false);
+    },
+  );
+  it('uses exact per-account authorization and immediately observes revocation', async () => {
+    const config = new ConfigService({
+      WORKOUT_V15_ROLLOUT_MODE: 'ALLOWLIST',
+      WORKOUT_V15_ALLOWED_USER_IDS: ' alice , carol ',
+    });
+    const policy = await authorizationPolicy(config);
+    expect(policy.isV15Authorized('alice')).toBe(true);
+    for (const id of ['bob', 'ali', 'alice-extra', ' alice ', '', ' '])
+      expect(policy.isV15Authorized(id)).toBe(false);
+    config.set('WORKOUT_V15_ALLOWED_USER_IDS', 'carol');
+    expect(policy.isV15Authorized('alice')).toBe(false);
+    expect(policy.isV15Authorized('carol')).toBe(true);
+  });
   it('distinguishes adjustable recommendations from fabricated facts in effective V12 instructions', () => {
     const text = WORKOUT_PLANNING_V2_PROMPT_V12.instructions;
     expect(text).toContain('STRENGTH exige prescription.execution');
@@ -48,7 +89,7 @@ describe('workout planning prompt rollout', () => {
     );
   });
   it('preserves immutable V11 while selecting the typed V12 capability contract', () => {
-    expect(WORKOUT_PLANNING_V2_PROMPT).toBe(WORKOUT_PLANNING_V2_PROMPT_V12);
+    expect(WORKOUT_PLANNING_V2_PROMPT).toBe(WORKOUT_PLANNING_V2_PROMPT_V15);
     expect(WORKOUT_PLANNING_V2_PROMPT_V11).toMatchObject({
       name: 'workout_planning_v2_v11',
       version: 11,
@@ -79,6 +120,12 @@ describe('workout planning prompt rollout', () => {
       prompt: string;
       isActive: boolean;
     }[] = [
+      {
+        name: WORKOUT_PLANNING_V2_PROMPT_V15.name,
+        version: 15,
+        prompt: WORKOUT_PLANNING_V2_PROMPT_V15.instructions,
+        isActive: true,
+      },
       {
         name: WORKOUT_PLANNING_V2_PROMPT_V11.name,
         version: 11,
@@ -138,9 +185,9 @@ describe('workout planning prompt rollout', () => {
     await new WorkoutPromptActivationService(
       prompts,
       prisma as never,
-    ).ensureActive();
+    ).ensureActive(WORKOUT_PLANNING_V2_PROMPT_V12);
     expect(
-      (await prompts.getActive(WORKOUT_PLANNING_V2_PROMPT.name)).version,
+      (await prompts.getActive(WORKOUT_PLANNING_V2_PROMPT_V12.name)).version,
     ).toBe(12);
     expect(
       (await prompts.getActive(WORKOUT_PLANNING_V2_PROMPT_V8.name)).version,
@@ -148,7 +195,20 @@ describe('workout planning prompt rollout', () => {
     expect(
       (await prompts.getActive(WORKOUT_PLANNING_V2_PROMPT_V9.name)).prompt,
     ).toBe(WORKOUT_PLANNING_V2_PROMPT_V9.instructions);
-    expect(rows.filter((row) => row.isActive)).toHaveLength(5);
+    expect(rows.filter((row) => row.isActive)).toHaveLength(6);
+    expect(
+      (await prompts.getActive(WORKOUT_PLANNING_V2_PROMPT_V15.name)).version,
+    ).toBe(15);
+    expect(promptVersion.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        name: WORKOUT_PLANNING_V2_PROMPT_V12.name,
+        version: 12,
+        prompt: WORKOUT_PLANNING_V2_PROMPT_V12.instructions,
+        capability: WORKOUT_PLANNING_V2_PROMPT_V12.capability,
+        model: WORKOUT_PLANNING_V2_PROMPT_V12.model,
+        jsonSchema: WORKOUT_PLANNING_V2_PROMPT_V12.schema,
+      }),
+    });
     expect(
       (await prompts.getActive(WORKOUT_PLANNING_V2_PROMPT_V11.name)).prompt,
     ).toBe(WORKOUT_PLANNING_V2_PROMPT_V11.instructions);
@@ -156,16 +216,16 @@ describe('workout planning prompt rollout', () => {
       (await prompts.getActive(WORKOUT_PLANNING_V2_PROMPT_V10.name)).prompt,
     ).toBe(WORKOUT_PLANNING_V2_PROMPT_V10.instructions);
     expect(promptVersion.updateMany).toHaveBeenCalledWith({
-      where: { name: WORKOUT_PLANNING_V2_PROMPT.name, isActive: true },
+      where: { name: WORKOUT_PLANNING_V2_PROMPT_V12.name, isActive: true },
       data: { isActive: false },
     });
     await new WorkoutPromptActivationService(
       prompts,
       prisma as never,
-    ).ensureActive();
+    ).ensureActive(WORKOUT_PLANNING_V2_PROMPT_V12);
     expect(promptVersion.create).toHaveBeenCalledTimes(1);
   });
-  it('activates immutable v12 via the existing prompt lifecycle without a migration or seed', async () => {
+  it('activates explicit immutable V15 via the existing prompt lifecycle without a migration or seed', async () => {
     const prompts = {
       getActive: jest.fn().mockResolvedValue({ version: 7 }),
       createVersion: jest.fn().mockResolvedValue({ id: 'v8' }),
@@ -177,20 +237,20 @@ describe('workout planning prompt rollout', () => {
     await new WorkoutPromptActivationService(
       prompts as never,
       prisma as never,
-    ).ensureActive();
+    ).ensureActive(WORKOUT_PLANNING_V2_PROMPT_V15);
     expect(prompts.createVersion).toHaveBeenCalledWith(
       expect.objectContaining({
-        version: 12,
+        version: 15,
         prompt: WORKOUT_PLANNING_V2_PROMPT.instructions,
         isActive: true,
       }),
     );
     expect(prompts.activate).not.toHaveBeenCalled();
   });
-  it('does not rewrite an already active v12 or overwrite a historical mismatch', async () => {
+  it('does not rewrite an already active V15 or overwrite a historical mismatch', async () => {
     const prompts = {
       getActive: jest.fn().mockResolvedValue({
-        version: 12,
+        version: 15,
         prompt: WORKOUT_PLANNING_V2_PROMPT.instructions,
       }),
       createVersion: jest.fn(),
@@ -205,7 +265,7 @@ describe('workout planning prompt rollout', () => {
     expect(prisma.promptVersion.findUnique).not.toHaveBeenCalled();
     expect(prompts.createVersion).not.toHaveBeenCalled();
     prompts.getActive.mockResolvedValue({
-      version: 12,
+      version: 15,
       prompt: 'unexpected immutable content',
     });
     await expect(activation.ensureActive()).rejects.toThrow(
@@ -240,7 +300,7 @@ describe('workout planning prompt rollout', () => {
     );
   });
   it('freezes historical v6 instructions while selecting v12', () => {
-    expect(WORKOUT_PLANNING_V2_PROMPT.version).toBe(12);
+    expect(WORKOUT_PLANNING_V2_PROMPT.version).toBe(15);
     expect(
       createHash('sha256')
         .update(WORKOUT_PLANNING_V2_PROMPT_V6.instructions)
@@ -248,7 +308,7 @@ describe('workout planning prompt rollout', () => {
     ).toBe('2d94eff78b1dff71226957c3a07e4f4ae24a2c6565fe390e16795cb4ecb57436');
   });
   it('selects v12 while retaining immutable v7 and its schema', () => {
-    expect(WORKOUT_PLANNING_V2_PROMPT).toBe(WORKOUT_PLANNING_V2_PROMPT_V12);
+    expect(WORKOUT_PLANNING_V2_PROMPT).toBe(WORKOUT_PLANNING_V2_PROMPT_V15);
     expect(WORKOUT_PLANNING_V2_PROMPT_V7.version).toBe(7);
     expect(WORKOUT_PLANNING_V2_PROMPT_V8.schema).toBe(
       WORKOUT_PLANNING_V2_PROMPT_V7.schema,
@@ -300,7 +360,7 @@ describe('workout planning prompt rollout', () => {
   });
 
   it('selects version 12 without mutating the historical definitions', () => {
-    expect(WORKOUT_PLANNING_V2_PROMPT.version).toBe(12);
+    expect(WORKOUT_PLANNING_V2_PROMPT.version).toBe(15);
     expect(WORKOUT_PLANNING_V2_PROMPT_V4.version).toBe(4);
     expect(
       createHash('sha256')

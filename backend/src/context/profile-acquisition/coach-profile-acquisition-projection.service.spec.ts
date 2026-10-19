@@ -13,6 +13,22 @@ import {
 import { CoachProfileAcquisitionProjectionService } from './coach-profile-acquisition-projection.service';
 
 describe('CoachProfileAcquisitionProjectionService', () => {
+  it.each(['Não', 'Nenhum específico', 'Não tenho preferência'])(
+    'projects historical empty-food placeholders without rewriting records: %s',
+    (text) => {
+      const service = new CoachProfileAcquisitionProjectionService();
+      const field = CoachProfileAcquisitionField.DECLARED_FOOD_PREFERENCES;
+      const row = fieldValue(field, CoachProfileValueType.TEXT_LIST, {
+        textListValue: [text, 'Arroz'],
+      });
+      const projection = service.project([row]);
+      expect(service.textList(projection, field)).toMatchObject({
+        status: 'KNOWN',
+        value: ['Arroz'],
+      });
+      expect(row.textListValue).toEqual([text, 'Arroz']);
+    },
+  );
   function fieldValue(
     field: CoachProfileAcquisitionField,
     valueType: CoachProfileValueType,

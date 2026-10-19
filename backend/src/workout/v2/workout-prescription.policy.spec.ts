@@ -62,6 +62,60 @@ const activity = (
   prescription: prescription(changes),
 });
 
+describe('P0 prescription diagnostic classes (synthetic, not an unseen production candidate)', () => {
+  it.each([
+    'prancha_alta',
+    'montanha_alta',
+    'respiracao_deitada',
+    'alongamento_quadril',
+  ])(
+    'distinguishes a redundant unit error from a dose conflict for %s',
+    (key) => {
+      const redundant = {
+        ...activity({
+          load: null,
+          execution: { ...execution, minimum: 20, maximum: 30 },
+        }),
+        activityKey: key,
+        repetitions: '20-30 s',
+      };
+      const block = qualitySession('synthetic', [redundant]).blocks[0];
+      expect(
+        workoutPrescriptionIssues(redundant, block, context, strategy),
+      ).toContainEqual({
+        code: 'INVALID_PARAMETER',
+        severity: 'ERROR',
+        path: `${key}.prescription.execution`,
+        category: 'STRUCTURAL',
+        reason: 'EXECUTION_UNIT_REPRESENTATION',
+      });
+      const conflict = { ...redundant, repetitions: '45 s' };
+      expect(
+        workoutPrescriptionIssues(conflict, block, context, strategy),
+      ).toContainEqual(
+        expect.objectContaining({
+          category: 'PRESCRIPTION',
+          reason: 'REDUNDANT_DOSE_CONFLICT',
+        }),
+      );
+    },
+  );
+  it('keeps physiologically invalid or unsupported metrics outside representation repair', () => {
+    const value = activity({
+      load: null,
+      enduranceMetrics: [metric('HEART_RATE_BPM', 400)],
+    });
+    const errors = workoutPrescriptionIssues(
+      value,
+      qualitySession('synthetic', [value]).blocks[0],
+      context,
+      strategy,
+    );
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.every((issue) => issue.category === 'EVIDENCE')).toBe(true);
+  });
+});
+
 function nativeActivity(
   kind: 'TIMED' | 'ENDURANCE',
   executionKind: WorkoutExecutionPrescription['kind'],

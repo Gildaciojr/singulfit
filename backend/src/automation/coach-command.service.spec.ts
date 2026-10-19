@@ -227,6 +227,7 @@ describe('CoachCommandService', () => {
       automationRule: rule,
     };
     const transaction = {
+      outboxEvent: { findUnique: jest.fn().mockResolvedValue(null) },
       automationRule: { findUnique: jest.fn().mockResolvedValue(rule) },
       userAutomationPreference: { upsert: jest.fn() },
       $queryRaw: jest.fn(),
@@ -518,6 +519,7 @@ describe('CoachCommandService', () => {
         ),
     };
     const profileAcquisitionRollout = {
+      captureFailedWorkoutFrequency: jest.fn().mockResolvedValue(null),
       requestWorkoutClarification: jest.fn().mockResolvedValue({
         executed: true,
         questionCreated: true,
@@ -613,6 +615,58 @@ describe('CoachCommandService', () => {
       profileConsent,
     };
   }
+
+  it('delivers a post-failure profile acknowledgement through the durable scheduler without generation', async () => {
+    const s = createSubject({
+      workoutClarification: true,
+      content: '3 vezes na semana',
+    });
+    const execution = jest.spyOn(s.planningExecution, 'execute');
+    s.profileAcquisitionRollout.captureFailedWorkoutFrequency.mockResolvedValue(
+      'Registrei 3 treinos. Para autorizar uma nova tentativa, diga “monte meu treino”.',
+    );
+    s.transaction.coachMessage.upsert.mockResolvedValue({
+      id: 'recovery-response',
+      content:
+        'Registrei 3 treinos. Para autorizar uma nova tentativa, diga “monte meu treino”.',
+    });
+    await expect(
+      s.service.processWorkoutFailureFollowUp({
+        userId: 'user-id',
+        messageId: 'message-id',
+      }),
+    ).resolves.toBe(true);
+    expect(s.transaction.coachMessage.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          userId: 'user-id',
+          context: expect.objectContaining({ workoutFailureFollowUp: true }),
+        }),
+        update: {},
+      }),
+    );
+    expect(s.transaction.scheduledMessage.upsert).toHaveBeenCalled();
+    expect(s.workoutGenerator.generate).not.toHaveBeenCalled();
+    expect(execution).not.toHaveBeenCalled();
+    s.prisma.coachMessage.findUnique.mockResolvedValue({
+      id: 'recovery-response',
+      userId: 'user-id',
+      context: { workoutFailureFollowUp: true },
+      content:
+        'Registrei 3 treinos. Para autorizar uma nova tentativa, diga “monte meu treino”.',
+    });
+    s.profileAcquisitionRollout.captureFailedWorkoutFrequency.mockClear();
+    await expect(
+      s.service.processWorkoutFailureFollowUp({
+        userId: 'user-id',
+        messageId: 'message-id',
+      }),
+    ).resolves.toBe(true);
+    expect(
+      s.profileAcquisitionRollout.captureFailedWorkoutFrequency,
+    ).not.toHaveBeenCalled();
+    expect(execution).not.toHaveBeenCalled();
+  });
 
   it('does not lose a read-only response when canonical continuation returns null', async () => {
     const content =
@@ -1582,6 +1636,35 @@ describe('CoachCommandService', () => {
       }),
     );
     expect(planning).not.toHaveBeenCalled();
+  });
+
+  it('preserves retry availability when republishing an existing workout delivery event', async () => {
+    const subject = createSubject();
+    installPersistentEffectHarness(subject);
+    subject.transaction.coachMessage.upsert.mockResolvedValue({
+      id: 'coach-final',
+      content: 'Treino concluído.',
+    });
+    const input = {
+      userId: 'user-id',
+      messageId: 'message-id',
+      aiJobId: 'job-id',
+      content: 'Treino concluído.',
+    };
+    await subject.service.deliverWorkoutCompletion(input);
+    expect(subject.eventBus.publish.mock.calls[0][0]).toHaveProperty(
+      'availableAt',
+    );
+    subject.transaction.outboxEvent.findUnique.mockResolvedValue({
+      id: 'published-event',
+    });
+    await subject.service.deliverWorkoutCompletion(input);
+    const published = subject.eventBus.publish.mock.calls.at(-1)?.[0];
+    expect(published).not.toHaveProperty('availableAt');
+    expect(published).toMatchObject({
+      eventType: INTERNAL_EVENT.AUTOMATION_TRIGGERED,
+      payload: { userId: 'user-id', sourceMessageId: 'message-id' },
+    });
   });
 
   it('keeps a WhatsApp Workout pending without creating a fallback response or outbound batch', async () => {

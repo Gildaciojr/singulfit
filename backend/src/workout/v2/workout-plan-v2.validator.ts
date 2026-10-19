@@ -6,6 +6,7 @@ import {
   workoutPrescriptionIssues,
 } from './workout-prescription.policy';
 import { workoutModalityPlanIssues } from './workout-modality-expertise.policy';
+import { workoutExecutableProgrammingIssues } from './workout-executable-programming.policy';
 import {
   estimateWorkoutSession,
   mandatoryWorkoutBlockMinutes,
@@ -13,6 +14,8 @@ import {
 import {
   hasInvalidWorkoutActivityName,
   workoutWeeklyRecoveryIssues,
+  workoutGymPrimaryWorkIssues,
+  workoutSinglePassClockIssue,
   workoutStructuralActivityIssue,
   isExecutableWorkoutTimedLocomotion,
 } from './workout-plan-v2-quality.policy';
@@ -35,9 +38,23 @@ export class WorkoutPlanV2Validator {
     requireWeekdays = false,
     validatePublicText = requireWeekdays,
     requireTypedExecution = false,
+    evaluateProgrammingQuality = false,
+    evaluateExecutionSafety = false,
+    semanticRevision = 14,
   ): WorkoutPlanValidationResult {
     const issues: WorkoutPlanValidationIssue[] = [
-      ...workoutModalityPlanIssues(candidate, strategy),
+      ...(evaluateExecutionSafety
+        ? workoutExecutableProgrammingIssues(
+            candidate,
+            context,
+            strategy,
+            semanticRevision >= 15 ? 15 : 13,
+          )
+        : []),
+      ...(evaluateProgrammingQuality
+        ? workoutGymPrimaryWorkIssues(candidate, context)
+        : []),
+      ...workoutModalityPlanIssues(candidate, strategy, semanticRevision),
       ...(validatePublicText
         ? workoutCandidatePublicTextIssues(candidate, strategy)
         : []),
@@ -150,6 +167,10 @@ export class WorkoutPlanV2Validator {
           session.sessionKey,
         );
       for (const block of session.blocks) {
+        const singlePassClockIssue = requireTypedExecution
+          ? workoutSinglePassClockIssue(block)
+          : null;
+        if (singlePassClockIssue) issues.push(singlePassClockIssue);
         const work = block.work;
         if (
           work &&

@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -20,6 +21,23 @@ import { WORKOUT_PLAN_GENERATION } from '../../entitlements/entitlement.constant
 import { WorkoutArtifactResolverService } from './workout-artifact-resolver.service';
 import { freezeWorkoutPlanV2 } from './workout-plan-v2.freeze';
 import { WorkoutPlanV2Parser } from './workout-plan-v2.parser';
+import {
+  buildWorkoutWeeklyBlueprint,
+  withWeeklyDurationProposal,
+  workoutWeeklyProgramSchema,
+  type WorkoutWeeklyBlueprint,
+} from './workout-weekly-program.contract';
+import {
+  compileWorkoutWeeklyProgram,
+  weeklyProgramRepairAllowed,
+} from './workout-weekly-program.compiler';
+import {
+  compileWorkoutDraftV14,
+  parseWorkoutDraftV14,
+  WorkoutDraftCompilationError,
+  workoutDraftRepairAllowed,
+  workoutDraftContextV14,
+} from './workout-v14.compiler';
 import { applyWorkoutTargetedMutation } from './workout-targeted-mutation.policy';
 import { canonicalizeWorkoutTimedDurations } from './workout-timed-duration.canonicalizer';
 import { reconcileWorkoutPrescriptions } from './workout-prescription.policy';
@@ -43,6 +61,9 @@ import {
   WORKOUT_PLANNING_V2_PROMPT,
   WORKOUT_PLANNING_V2_PROMPT_V9,
   WORKOUT_PLANNING_V2_PROMPT_V11,
+  WORKOUT_PLANNING_V2_PROMPT_V12,
+  WORKOUT_PLANNING_V2_PROMPT_V13,
+  WORKOUT_PLANNING_V2_PROMPT_V14,
   WORKOUT_PLANNING_V2_PROMPT_V10,
   workoutSchemaForAuthorizedEquipment,
 } from './workout-planning-v2.prompt.definition';
@@ -60,6 +81,7 @@ export class WorkoutPostGenerationValidationError extends BadGatewayException {
 
 @Injectable()
 export class WorkoutPlanningEngineV2Service {
+  private readonly logger = new Logger(WorkoutPlanningEngineV2Service.name);
   private readonly parser = new WorkoutPlanV2Parser();
   private readonly preparedInputs = new WeakMap<
     GenerateWorkoutPlanV2Input,
@@ -186,8 +208,7 @@ export class WorkoutPlanningEngineV2Service {
       throw new BadRequestException(
         `Geração de treino bloqueada: ${prepared.safety.outcome}`,
       );
-    await this.promptActivation.ensureActive();
-    let payload = Object.freeze({
+    const basePayload = Object.freeze({
       schemaVersion: 2 as const,
       currentRequest: this.frozenCopy(input.currentRequest ?? { text: '' }),
       context: prepared.context,
@@ -200,6 +221,9 @@ export class WorkoutPlanningEngineV2Service {
         noExactPower: !prepared.strategy.intensityPolicy.exactPowerAllowed,
       }),
     });
+    let payload: typeof basePayload & {
+      readonly weeklyBlueprint?: WorkoutWeeklyBlueprint;
+    } = basePayload;
     let canonical = this.canonicalJson(payload);
     const identity = input.currentRequest?.requestId
       ? `request:${input.currentRequest.requestId}`
@@ -261,26 +285,111 @@ export class WorkoutPlanningEngineV2Service {
         });
     const legacyKey = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:9:ai-first-v9-bounded-repair-v1:${legacyIdentity}`).digest('hex')}`;
     const v11Key = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:11:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${historicalIdentity}`).digest('hex')}`;
-    const v11 =
+    const v12Key = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:12:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${identity}`).digest('hex')}`;
+    const v12 =
       typeof this.aiService.findWorkoutOperation === 'function'
+        ? await this.aiService.findWorkoutOperation(input.userId, v12Key)
+        : null;
+    const v11 =
+      !v12 && typeof this.aiService.findWorkoutOperation === 'function'
         ? await this.aiService.findWorkoutOperation(input.userId, v11Key)
         : null;
     const v10Key = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:10:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${historicalIdentity}`).digest('hex')}`;
     const v10 =
-      !v11 && typeof this.aiService.findWorkoutOperation === 'function'
+      !v12 && !v11 && typeof this.aiService.findWorkoutOperation === 'function'
         ? await this.aiService.findWorkoutOperation(input.userId, v10Key)
         : null;
     const legacy =
-      !v11 && !v10 && typeof this.aiService.findWorkoutOperation === 'function'
+      !v12 &&
+      !v11 &&
+      !v10 &&
+      typeof this.aiService.findWorkoutOperation === 'function'
         ? await this.aiService.findWorkoutOperation(input.userId, legacyKey)
         : null;
-    const definition = v11
-      ? WORKOUT_PLANNING_V2_PROMPT_V11
-      : v10
-        ? WORKOUT_PLANNING_V2_PROMPT_V10
-        : legacy
-          ? WORKOUT_PLANNING_V2_PROMPT_V9
-          : WORKOUT_PLANNING_V2_PROMPT;
+    // V13 used the tightened strategy in its no-requestId identity. Rebuild it
+    // without changing older V9-V12 lookup keys or reopening terminal jobs.
+    const v13Payload = {
+      ...payload,
+      strategy: this.strategyBuilder.build(prepared.context, 13),
+    };
+    const v13Identity = input.currentRequest?.requestId
+      ? identity
+      : this.canonicalJson(v13Payload);
+    const v13Key = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:13:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${v13Identity}`).digest('hex')}`;
+    const v13 =
+      !v12 &&
+      !v11 &&
+      !v10 &&
+      !legacy &&
+      typeof this.aiService.findWorkoutOperation === 'function'
+        ? await this.aiService.findWorkoutOperation(input.userId, v13Key)
+        : null;
+    const v14Context = workoutDraftContextV14(
+      prepared.context,
+      input.recognizedContext.objective !== undefined &&
+        input.recognizedContext.objective.status !== 'NOT_SET',
+    );
+    const v14Identity = input.currentRequest?.requestId
+      ? identity
+      : this.canonicalJson({
+          ...payload,
+          context: v14Context,
+          strategy: this.strategyBuilder.build(v14Context, 13),
+        });
+    const v14Key = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:14:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${v14Identity}`).digest('hex')}`;
+    const v14 =
+      !v13 &&
+      !v12 &&
+      !v11 &&
+      !v10 &&
+      !legacy &&
+      typeof this.aiService.findWorkoutOperation === 'function'
+        ? await this.aiService.findWorkoutOperation(input.userId, v14Key)
+        : null;
+    // Admission flags govern NEW operations. An existing V15 operation retains
+    // its immutable identity after revocation, including pending/terminal jobs.
+    const v15Context = withWeeklyDurationProposal(v14Context);
+    const v15Identity = input.currentRequest?.requestId
+      ? identity
+      : this.canonicalJson({
+          ...payload,
+          context: v15Context,
+          strategy: this.strategyBuilder.build(v15Context, 13),
+        });
+    const v15Key = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:15:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${v15Identity}`).digest('hex')}`;
+    const v15 =
+      !v14 &&
+      !v13 &&
+      !v12 &&
+      !v11 &&
+      !v10 &&
+      !legacy &&
+      typeof this.aiService.findWorkoutOperation === 'function'
+        ? await this.aiService.findWorkoutOperation(input.userId, v15Key)
+        : null;
+    const newDefinition =
+      this.promptActivation.isV15Authorized?.(input.userId) === true
+        ? WORKOUT_PLANNING_V2_PROMPT
+        : WORKOUT_PLANNING_V2_PROMPT_V12;
+    const definition = v15
+      ? WORKOUT_PLANNING_V2_PROMPT
+      : v14
+        ? WORKOUT_PLANNING_V2_PROMPT_V14
+        : v13
+          ? WORKOUT_PLANNING_V2_PROMPT_V13
+          : v12
+            ? WORKOUT_PLANNING_V2_PROMPT_V12
+            : v11
+              ? WORKOUT_PLANNING_V2_PROMPT_V11
+              : v10
+                ? WORKOUT_PLANNING_V2_PROMPT_V10
+                : legacy
+                  ? WORKOUT_PLANNING_V2_PROMPT_V9
+                  : newDefinition;
+    // Never activate V15 while replaying historical operations. New jobs use
+    // the active prompt belonging to their selected, version-specific name.
+    if (!v15 && !v14 && !v13 && !v12 && !v11 && !v10 && !legacy)
+      await this.promptActivation.ensureActive(newDefinition);
     if (legacy) {
       prepared = legacyPrepared;
       if (!prepared.context || !prepared.strategy || !prepared.safety)
@@ -299,13 +408,53 @@ export class WorkoutPlanningEngineV2Service {
       };
       canonical = this.canonicalJson(payload);
     }
-    const operationKey = v11
-      ? v11Key
-      : v10
-        ? v10Key
-        : legacy
-          ? legacyKey
-          : `workout-planning-v2:${createHash('sha256').update(`${input.userId}:${definition.version}:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${identity}`).digest('hex')}`;
+    if (definition.version >= 13 && prepared.context) {
+      const context =
+        definition.version >= 14
+          ? workoutDraftContextV14(
+              prepared.context,
+              input.recognizedContext.objective !== undefined &&
+                input.recognizedContext.objective.status !== 'NOT_SET',
+            )
+          : prepared.context;
+      const effectiveContext =
+        definition.version >= 15
+          ? withWeeklyDurationProposal(context)
+          : context;
+      const strategy = this.strategyBuilder.build(effectiveContext, 13);
+      prepared = { ...prepared, context: effectiveContext, strategy };
+      payload = { ...payload, context: effectiveContext, strategy };
+      canonical = this.canonicalJson(payload);
+    }
+    const effectiveIdentity = input.currentRequest?.requestId
+      ? identity
+      : canonical;
+    if (definition.version >= 15 && prepared.context && prepared.strategy) {
+      payload = {
+        ...payload,
+        weeklyBlueprint: buildWorkoutWeeklyBlueprint(
+          prepared.context,
+          prepared.strategy,
+          payload.currentRequest.text,
+        ),
+      };
+      canonical = this.canonicalJson(payload);
+    }
+    const operationKey = v15
+      ? v15Key
+      : v14
+        ? v14Key
+        : v13
+          ? v13Key
+          : v12
+            ? v12Key
+            : v11
+              ? v11Key
+              : v10
+                ? v10Key
+                : legacy
+                  ? legacyKey
+                  : `workout-planning-v2:${createHash('sha256').update(`${input.userId}:${definition.version}:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${effectiveIdentity}`).digest('hex')}`;
     if (input.recognizedContext.mutation?.kind === 'EXERCISE_SUBSTITUTION') {
       const key = input.recognizedContext.mutation.sourceActivityKey;
       const matches = input.previousPlan?.sessions.flatMap((session) =>
@@ -322,6 +471,10 @@ export class WorkoutPlanningEngineV2Service {
         );
     }
     const job =
+      v15 ??
+      v14 ??
+      v13 ??
+      v12 ??
       v11 ??
       v10 ??
       legacy ??
@@ -397,8 +550,14 @@ export class WorkoutPlanningEngineV2Service {
           reused: true,
         },
         effectiveInput,
-        definition.version >= 10,
+        definition.version >= 10 &&
+          (definition.version < 15 ||
+            payload.weeklyBlueprint?.slots.every((s) => s.weekday !== null) ===
+              true),
         definition.version >= 12,
+        stored.programmingQualityPolicy === 'GYM_CONTEXTUAL_P01',
+        stored.executionSafetyPolicy === 'EXECUTABLE_V13',
+        stored.generationContract === 'WEEKLY_SLOTS_V15' ? 15 : 14,
       );
       return Object.freeze({
         status: 'ALREADY_COMPLETED' as const,
@@ -442,6 +601,24 @@ export class WorkoutPlanningEngineV2Service {
       generatedAt: input.referenceDate.toISOString(),
       reused: false,
     });
+    const parseGenerated = (text: string): GeneratedWorkoutPlanV2Candidate => {
+      if (definition.version < 14) return this.parser.parse(text);
+      if (!prepared.context || !prepared.strategy)
+        throw new ServiceUnavailableException('Frozen V14 context missing');
+      if (definition.version >= 15)
+        return compileWorkoutWeeklyProgram(
+          text,
+          prepared.context,
+          prepared.strategy,
+          payload.weeklyBlueprint,
+          payload.currentRequest.text,
+        );
+      return compileWorkoutDraftV14(
+        parseWorkoutDraftV14(text),
+        prepared.context,
+        prepared.strategy,
+      );
+    };
     try {
       response = await this.aiService.runTextJob(job.id, {
         pollWindowMs: continuation?.pollWindowMs,
@@ -453,24 +630,72 @@ export class WorkoutPlanningEngineV2Service {
           previousPlan: effectiveInput.previousPlan ?? null,
           applicationInput: continuation?.applicationInput,
         }),
-        jsonSchema: workoutSchemaForAuthorizedEquipment(
-          resolvedStrategy.authorizedEquipment,
-          definition,
-        ),
+        jsonSchema:
+          definition.version >= 15 &&
+          prepared.context &&
+          payload.weeklyBlueprint
+            ? workoutWeeklyProgramSchema(
+                payload.weeklyBlueprint,
+                prepared.context,
+                resolvedStrategy,
+              )
+            : workoutSchemaForAuthorizedEquipment(
+                resolvedStrategy.authorizedEquipment,
+                definition,
+                resolvedStrategy,
+              ),
         repairInput: (initial) => {
-          const originalCandidate = this.parser.parse(initial.outputText);
           try {
+            const originalCandidate = parseGenerated(initial.outputText);
             initialOutput = this.finalize(
               originalCandidate,
               prepared,
               metadata(initial.model),
               effectiveInput,
-              definition.version >= 10,
+              definition.version >= 10 &&
+                (definition.version < 15 ||
+                  payload.weeklyBlueprint?.slots.every(
+                    (s) => s.weekday !== null,
+                  ) === true),
               definition.version >= 12,
+              true,
+              definition.version >= 13,
+              definition.version >= 15 ? 15 : 14,
             );
             initialValidation = initialOutput.validation;
             return null;
           } catch (error: unknown) {
+            if (definition.version >= 14) {
+              if (
+                !(error instanceof WorkoutDraftCompilationError) &&
+                !(error instanceof WorkoutPostGenerationValidationError)
+              )
+                throw error;
+              initialValidation = error.validation;
+              if (
+                !(definition.version >= 15
+                  ? weeklyProgramRepairAllowed(error.validation.issues)
+                  : workoutDraftRepairAllowed(error.validation.issues))
+              )
+                throw error;
+              repairAttempted = true;
+              return this.canonicalJson({
+                ...payload,
+                repair: {
+                  originalDraft: initial.outputText,
+                  validationIssues: error.validation.issues,
+                  immutableFields: [
+                    'currentRequest',
+                    'context',
+                    'strategy',
+                    'safetyPolicy',
+                    'ownership',
+                  ],
+                  instruction: `Correct only reported issues; return the complete V${definition.version} program. Preserve weeklyBlueprint, authorization and safety evidence; never change an unsafe proposal to PASS by relabeling.`,
+                },
+              });
+            }
+            const originalCandidate = this.parser.parse(initial.outputText);
             if (!(error instanceof WorkoutPostGenerationValidationError))
               throw error;
             initialValidation = error.validation;
@@ -498,10 +723,21 @@ export class WorkoutPlanningEngineV2Service {
               'WORK_STRUCTURE_INVALID',
               'SUBSTITUTION_FUNCTION_MISMATCH',
               'SESSION_DURATION_EXCEEDED',
+              'GYM_PRIMARY_WORK_MISSING',
+              'GYM_PREPARATION_DOMINATES',
             ]);
             if (
               !errors.length ||
-              !errors.every((issue) => repairable.has(issue.code))
+              !errors.every(
+                (issue) =>
+                  repairable.has(issue.code) ||
+                  (issue.code === 'INVALID_PARAMETER' &&
+                    issue.category === 'STRUCTURAL' &&
+                    [
+                      'EXECUTION_UNIT_REPRESENTATION',
+                      'REDUNDANT_NATIVE_EXECUTION',
+                    ].includes(issue.reason ?? '')),
+              )
             )
               throw error;
             repairAttempted = true;
@@ -527,7 +763,7 @@ export class WorkoutPlanningEngineV2Service {
       const output =
         initialOutput ??
         this.finalize(
-          this.parser.parse(response.outputText),
+          parseGenerated(response.outputText),
           prepared,
           {
             engineVersion: 2,
@@ -539,11 +775,38 @@ export class WorkoutPlanningEngineV2Service {
             reused: false,
           },
           effectiveInput,
-          definition.version >= 10,
+          definition.version >= 10 &&
+            (definition.version < 15 ||
+              payload.weeklyBlueprint?.slots.every(
+                (s) => s.weekday !== null,
+              ) === true),
           definition.version >= 12,
+          true,
+          definition.version >= 13,
+          definition.version >= 15 ? 15 : 14,
         );
       const storedResult: WorkoutPlanningStoredAIJobResult = Object.freeze({
-        candidateOutput: response.outputText,
+        ...(definition.version >= 13
+          ? { executionSafetyPolicy: 'EXECUTABLE_V13' }
+          : {}),
+        ...(definition.version >= 12
+          ? { programmingQualityPolicy: 'GYM_CONTEXTUAL_P01' }
+          : {}),
+        // Existing readers/replay consume V2. Preserve the original V14 draft
+        // separately; never reinterpret a historical stored candidate as V14.
+        ...(definition.version >= 14
+          ? {
+              generationContract:
+                definition.version >= 15
+                  ? 'WEEKLY_SLOTS_V15'
+                  : 'PLAN_DRAFT_V14',
+              draftOutput: response.outputText,
+            }
+          : {}),
+        candidateOutput:
+          definition.version >= 14
+            ? JSON.stringify(parseGenerated(response.outputText))
+            : response.outputText,
         model: response.model,
         ...(response.durableTextOperation
           ? {
@@ -616,7 +879,39 @@ export class WorkoutPlanningEngineV2Service {
         attemptedProviderCalls = error.providerCalls;
         error = error.operationCause;
       }
-      if (response && error instanceof WorkoutPostGenerationValidationError) {
+      this.logger.warn({
+        event: 'WORKOUT_GENERATION_REJECTED',
+        stage:
+          error instanceof WorkoutPostGenerationValidationError ||
+          error instanceof WorkoutDraftCompilationError
+            ? 'VALIDATION'
+            : 'GENERATION',
+        aiJobId: job.id,
+        requestId: input.currentRequest?.requestId ?? null,
+        promptVersion: definition.version,
+        schemaVersion: 2,
+        modality: resolvedStrategy.modality,
+        repairAttempted,
+        providerCalls: response?.providerCalls ?? attemptedProviderCalls,
+        persisted: false,
+        issues:
+          error instanceof WorkoutPostGenerationValidationError ||
+          error instanceof WorkoutDraftCompilationError
+            ? error.validation.issues.map(
+                ({ code, path, category, reason }) => ({
+                  code,
+                  path: path.replace(/[^a-zA-Z0-9_.[\]-]/gu, '_').slice(0, 160),
+                  category,
+                  reason,
+                }),
+              )
+            : [],
+      });
+      if (
+        response &&
+        (error instanceof WorkoutPostGenerationValidationError ||
+          error instanceof WorkoutDraftCompilationError)
+      ) {
         await this.aiService.failJob(job.id, error, response, undefined, {
           candidateOutput: response.outputText,
           model: response.model,
@@ -669,6 +964,9 @@ export class WorkoutPlanningEngineV2Service {
     input: GenerateWorkoutPlanV2Input,
     requireWeekdays = false,
     requireTypedExecution = false,
+    evaluateProgrammingQuality = false,
+    evaluateExecutionSafety = false,
+    semanticRevision = 14,
   ): WorkoutPlanV2 {
     if (!prepared.context || !prepared.strategy || !prepared.readiness)
       throw new BadGatewayException('Contexto de treino V2 ausente');
@@ -693,6 +991,13 @@ export class WorkoutPlanningEngineV2Service {
         input.recognizedContext?.mutation?.kind !== 'EXERCISE_SUBSTITUTION',
       requireWeekdays,
       requireTypedExecution,
+      // New V12 generations enforce the existing primary-work instruction.
+      // Stored-plan readers and V9/V10/V11 retain their validation contract.
+      evaluateProgrammingQuality &&
+        requireTypedExecution &&
+        input.recognizedContext?.mutation?.kind !== 'EXERCISE_SUBSTITUTION',
+      evaluateExecutionSafety,
+      semanticRevision,
     );
     if (this.audit)
       void this.audit
@@ -767,8 +1072,15 @@ export class WorkoutPlanningEngineV2Service {
     )
       return null;
     return Object.freeze({
+      ...value,
       candidateOutput: value.candidateOutput,
       model: value.model,
+      ...(value.executionSafetyPolicy === 'EXECUTABLE_V13'
+        ? { executionSafetyPolicy: 'EXECUTABLE_V13' }
+        : {}),
+      ...(value.programmingQualityPolicy === 'GYM_CONTEXTUAL_P01'
+        ? { programmingQualityPolicy: 'GYM_CONTEXTUAL_P01' }
+        : {}),
     });
   }
   private frozenCopy<T>(value: T): T {

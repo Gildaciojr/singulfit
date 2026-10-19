@@ -2,13 +2,146 @@ import type {
   GeneratedWorkoutPlanV2Candidate,
   WorkoutPlanValidationIssue,
   WorkoutActivityV2,
+  WorkoutBlockV2,
 } from './workout-plan-v2.contract';
 import type { WorkoutPlanningContext } from './workout-planning-context.contract';
 import { ConversationPublicAnswerBoundaryService } from '../../conversation/runtime/conversation-public-answer-boundary.service';
 import { workoutPublicTextIssues } from './workout-public-text.policy';
 import { workoutPrescriptionTextConstraints } from './workout-prescription.policy';
+import {
+  estimateWorkoutSession,
+  mandatoryWorkoutBlockMinutes,
+} from './workout-duration-estimator';
 
 const publicBoundary = new ConversationPublicAnswerBoundaryService();
+
+/** Single-pass timed holds cannot fit in a shorter shared clock. No WOD estimates. */
+export function workoutSinglePassClockIssue(
+  block: WorkoutBlockV2,
+): WorkoutPlanValidationIssue | null {
+  const work = block.work;
+  if (
+    !work ||
+    work.rounds !== 1 ||
+    !['WARM_UP', 'COOLDOWN'].includes(block.type) ||
+    !['CONTINUOUS', 'OTHER'].includes(work.format) ||
+    !block.activities.length
+  )
+    return null;
+  let explicitSeconds = 0;
+  for (const activity of block.activities) {
+    const execution = activity.prescription?.execution;
+    if (
+      activity.kind !== 'STRENGTH' ||
+      execution?.kind !== 'SECONDS' ||
+      execution.minimum === null
+    )
+      return null;
+    explicitSeconds +=
+      activity.sets * execution.minimum * (execution.perSide ? 2 : 1);
+  }
+  return Number.isFinite(explicitSeconds) &&
+    explicitSeconds > work.durationSeconds
+    ? {
+        code: 'WORK_STRUCTURE_INVALID',
+        severity: 'ERROR',
+        category: 'STRUCTURAL',
+        reason: 'EXPLICIT_SEQUENTIAL_DOSE_EXCEEDS_CLOCK',
+        path: `${block.blockKey}.work.durationSeconds`,
+      }
+    : null;
+}
+
+/** Quality of new strength programming, not a fixed split, exercise catalog or time ratio. */
+export function workoutGymPrimaryWorkIssues(
+  candidate: GeneratedWorkoutPlanV2Candidate,
+  context: WorkoutPlanningContext,
+): readonly WorkoutPlanValidationIssue[] {
+  if (
+    candidate.modality !== 'GYM_STRENGTH' ||
+    !['WEEKLY_PLAN', 'SINGLE_SESSION', 'PLAN_ADAPTATION'].includes(
+      candidate.artifactType,
+    ) ||
+    !['STRENGTH', 'HYPERTROPHY', 'WEIGHT_LOSS'].includes(candidate.objective)
+  )
+    return [];
+  const preparation = new Set(['WARM_UP', 'MOBILITY', 'COOLDOWN', 'RECOVERY']);
+  const primaryBlocks = (session: (typeof candidate.sessions)[number]) =>
+    session.blocks
+      .filter((block) => !preparation.has(block.type))
+      .map((block) => ({
+        ...block,
+        activities: block.activities.filter(
+          (activity) =>
+            (activity.kind === 'STRENGTH' &&
+              activity.movementPattern !== 'MOBILITY') ||
+            (activity.kind === 'TIMED' &&
+              !['MOBILITY', 'LOCOMOTION'].includes(activity.movementPattern)),
+        ),
+      }))
+      .filter((block) => block.activities.length > 0);
+  const weekHasPrimaryWork = candidate.sessions.some(
+    (session) => primaryBlocks(session).length > 0,
+  );
+  const issues: WorkoutPlanValidationIssue[] = [];
+  for (const session of candidate.sessions) {
+    const blocks = primaryBlocks(session);
+    const recoveryLabel =
+      /\b(?:recuperacao|recuperativo|descanso ativo|recovery|deload)\b/u.test(
+        session.label
+          .normalize('NFD')
+          .replace(/\p{Diacritic}/gu, '')
+          .toLowerCase(),
+      );
+    const recoveryDay =
+      weekHasPrimaryWork &&
+      recoveryLabel &&
+      session.blocks.every(
+        (block) =>
+          preparation.has(block.type) &&
+          block.activities.every(
+            (activity) =>
+              !('intensity' in activity) ||
+              ['LIGHT', 'CONVERSATIONAL'].includes(activity.intensity),
+          ),
+      );
+    if (recoveryDay) continue;
+    const explicitResistanceFocus =
+      ['STRENGTH', 'HYPERTROPHY'].includes(candidate.objective) ||
+      context.training.muscleFocus.status === 'CONFIRMED';
+    const constrained =
+      context.movementConstraints.length > 0 ||
+      context.safetySignals.length > 0;
+    if (!blocks.length) {
+      issues.push({
+        code: 'GYM_PRIMARY_WORK_MISSING',
+        severity: constrained ? 'WARNING' : 'ERROR',
+        category: 'QUALITY',
+        reason: 'NO_PRIMARY_RESISTANCE_WORK',
+        path: session.sessionKey,
+      });
+      continue;
+    }
+    const preparationMinutes = session.blocks
+      .filter((block) => preparation.has(block.type))
+      .reduce((total, block) => total + mandatoryWorkoutBlockMinutes(block), 0);
+    const main = estimateWorkoutSession({ ...session, blocks });
+    // Only a proven displacement is blocking. Uncertain estimates and known
+    // limitations remain review signals; counting activities is not a time budget.
+    if (preparationMinutes > main.maximumMinutes)
+      issues.push({
+        code: 'GYM_PREPARATION_DOMINATES',
+        severity:
+          constrained || main.confidence === 'LOW' || !explicitResistanceFocus
+            ? 'WARNING'
+            : 'ERROR',
+        category: 'QUALITY',
+        reason: 'EXPLICIT_PREPARATION_EXCEEDS_PRIMARY_UPPER_BOUND',
+        path: session.sessionKey,
+      });
+  }
+  return issues;
+}
 
 /** Executable timed locomotion needs no anatomical identity or exercise-name catalog. */
 export function isExecutableWorkoutTimedLocomotion(

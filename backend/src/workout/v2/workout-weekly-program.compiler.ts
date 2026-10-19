@@ -1,0 +1,414 @@
+import type { WorkoutWeekday } from '@prisma/client';
+import { isDeepStrictEqual } from 'node:util';
+import type {
+  GeneratedWorkoutPlanV2Candidate,
+  WorkoutPlanValidationIssue,
+} from './workout-plan-v2.contract';
+import type { WorkoutPlanningContext } from './workout-planning-context.contract';
+import type { WorkoutPlanningStrategy } from './workout-planning-strategy.contract';
+import type {
+  WorkoutClockV14,
+  WorkoutPlanDraftV14,
+} from './workout-v14.contract';
+import {
+  compileWorkoutDraftV14,
+  WorkoutDraftCompilationError,
+} from './workout-v14.compiler';
+import { draftSchemaIssue } from './workout-v14.schema';
+import {
+  buildWorkoutWeeklyBlueprint,
+  workoutWeeklyProgramSchema,
+  resolveWeeklyProgramSchema,
+  type WeeklyProgramBlock,
+  type WorkoutWeeklyBlueprint,
+  type WorkoutWeeklyProgram,
+} from './workout-weekly-program.contract';
+
+const normalize = (text: string) =>
+  text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, ' ')
+    .trim();
+function issue(
+  path: string,
+  reason: string,
+  category: WorkoutPlanValidationIssue['category'] = 'PRESCRIPTION',
+  code: WorkoutPlanValidationIssue['code'] = 'INVALID_PARAMETER',
+): WorkoutPlanValidationIssue {
+  return { path, reason, category, code, severity: 'ERROR' };
+}
+function natural(block: WeeklyProgramBlock): number {
+  return block.activities.reduce(
+    (sum, a) =>
+      sum +
+      (a.kind === 'RESISTANCE'
+        ? (a.dose.unit === 'SECONDS'
+            ? a.sets *
+              a.dose.maximum *
+              (a.dose.laterality === 'PER_SIDE' ? 2 : 1)
+            : 0) +
+          Math.max(0, a.sets - 1) * a.restSeconds
+        : a.seconds),
+    0,
+  );
+}
+function clock(block: WeeklyProgramBlock): WorkoutClockV14 {
+  const c = block.clock;
+  if (c.format === 'SEQUENTIAL' || c.format === 'ROUNDS') {
+    const uncertain = block.activities.some(
+      (a) => a.kind === 'RESISTANCE' && a.dose.unit !== 'SECONDS',
+    );
+    return { ...c, allocationSeconds: uncertain ? block.budgetSeconds : null };
+  }
+  if (c.format === 'AMRAP' || c.format === 'FOR_TIME')
+    return { ...c, capSeconds: block.budgetSeconds };
+  return c;
+}
+export function compileWorkoutWeeklyProgram(
+  text: string,
+  context: WorkoutPlanningContext,
+  strategy: WorkoutPlanningStrategy,
+  blueprint: WorkoutWeeklyBlueprint = buildWorkoutWeeklyBlueprint(
+    context,
+    strategy,
+  ),
+  requestText = blueprint.requestText,
+): GeneratedWorkoutPlanV2Candidate {
+  // Never trust a model-supplied or caller-stale blueprint.
+  if (
+    !isDeepStrictEqual(
+      structuredClone(blueprint),
+      structuredClone(
+        buildWorkoutWeeklyBlueprint(context, strategy, requestText),
+      ),
+    )
+  )
+    throw new WorkoutDraftCompilationError([
+      issue('$', 'WEEKLY_BLUEPRINT_CONTEXT_MISMATCH', 'EVIDENCE'),
+    ]);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = null;
+  }
+  const schema = workoutWeeklyProgramSchema(blueprint, context, strategy);
+  const admission = draftSchemaIssue(value, resolveWeeklyProgramSchema(schema));
+  if (admission)
+    throw new WorkoutDraftCompilationError([
+      issue(admission.split(':')[0], admission.split(':')[1], 'STRUCTURAL'),
+    ]);
+  const program = value as WorkoutWeeklyProgram;
+  const errors: WorkoutPlanValidationIssue[] = [];
+  const beginner =
+    strategy.experience.status !== 'NOT_SET' &&
+    strategy.experience.value === 'BEGINNER';
+  const signatures: string[] = [];
+  const fatiguing: boolean[] = [];
+  const weekdays: WorkoutWeekday[] = [
+    'MONDAY',
+    'TUESDAY',
+    'WEDNESDAY',
+    'THURSDAY',
+    'FRIDAY',
+    'SATURDAY',
+    'SUNDAY',
+  ];
+  const sessions = blueprint.slots.map((slot, i) => {
+    const authored = program.slots[slot.key];
+    const main = authored.main;
+    const covers = (focus: string) =>
+      main.activities.some((a) => {
+        const identity = a.publicIdentity;
+        if (!identity) return false;
+        if (focus === 'CHEST' || focus === 'BACK')
+          return identity.targetRegion === focus;
+        if (focus === 'LEGS')
+          return ['HIPS', 'KNEES', 'ANKLES'].includes(identity.targetRegion);
+        return (
+          identity.targetRegion === 'ELBOWS' &&
+          identity.jointAction ===
+            (focus === 'BICEPS' ? 'FLEXION' : 'EXTENSION')
+        );
+      });
+    if (slot.focus.some((f) => !covers(f)))
+      errors.push(
+        issue(slot.key, 'REQUESTED_SESSION_FOCUS_MISSING', 'QUALITY'),
+      );
+    const fingerprint = (name: string) =>
+      normalize(name)
+        .replace(/\b(?:with pause|com pausa|controlad[oa])\b/gu, '')
+        .replace(/\s+/gu, ' ')
+        .trim();
+    const names = main.activities.map((a) => fingerprint(a.name));
+    if (new Set(names).size !== names.length)
+      errors.push(issue(slot.key, 'REDUNDANT_MAIN_EXERCISE', 'QUALITY'));
+    signatures.push([...names].sort().join('|'));
+    const sets = main.activities.reduce(
+      (sum, a) => sum + (a.kind === 'RESISTANCE' ? a.sets : 0),
+      0,
+    );
+    const repeats =
+      main.clock.format === 'ROUNDS' ||
+      main.clock.format === 'FOR_TIME' ||
+      main.clock.format === 'INTERVAL'
+        ? main.clock.rounds
+        : main.clock.format === 'EMOM'
+          ? main.clock.cycles
+          : 1;
+    if (
+      !blueprint.targeted &&
+      (blueprint.modality === 'GYM_STRENGTH' ||
+        blueprint.modality === 'HOME_WORKOUT') &&
+      sets * repeats > (beginner ? 16 : 24)
+    )
+      errors.push(
+        issue(
+          slot.key,
+          'CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE',
+          'SAFETY',
+          'VOLUME_EXCESSIVE',
+        ),
+      );
+    fatiguing.push(
+      sets * repeats >= 8 &&
+        main.activities.some((a) => a.intensity !== 'LIGHT'),
+    );
+    // JSON canonicalization can reorder object keys; block order is semantic.
+    // Never present recovery before effort or warmup after the main session.
+    const orderedPhases = ['warmup', 'main', 'cooldown'] as const;
+    const blocks = orderedPhases
+      .filter((phase) => slot.phases[phase] !== undefined)
+      .map((phase) => {
+        const b = authored[phase];
+        if (!b) throw new Error('Admitted phase missing');
+        const c = clock(b);
+        const known =
+          c.format === 'SEQUENTIAL' || c.format === 'ROUNDS'
+            ? natural(b) * (c.format === 'ROUNDS' ? c.rounds : 1)
+            : c.format === 'EMOM'
+              ? c.cycles * b.activities.length * 60
+              : c.format === 'INTERVAL'
+                ? c.rounds *
+                  ((b.activities[0]?.kind === 'TIMED'
+                    ? b.activities[0].seconds
+                    : 0) +
+                    c.recoverySeconds)
+                : b.budgetSeconds;
+        if (known > b.budgetSeconds)
+          errors.push(
+            issue(`${slot.key}.${phase}`, 'DOSE_EXCEEDS_AUTHORED_BUDGET'),
+          );
+        for (const [ai, a] of b.activities.entries()) {
+          const path = `${slot.key}.${phase}.activities[${ai}]`;
+          const cue = normalize(`${a.name} ${a.instruction}`);
+          if (a.kind === 'RESISTANCE') {
+            const unilateral =
+              /\b(?:unilateral|one arm|one leg|por lado|cada lado|cada perna|cada braco|bulgarian|bulgaro)\b/u.test(
+                cue,
+              );
+            const alternating =
+              /\b(?:alternando|alternad[oa]s?|alternating)\b/u.test(cue);
+            if (
+              (unilateral && a.dose.laterality === 'BILATERAL') ||
+              (alternating && a.dose.laterality === 'BILATERAL')
+            )
+              errors.push(issue(path, 'TEXT_DOSE_LATERALITY_CONTRADICTION'));
+            if (
+              a.publicIdentity &&
+              a.publicIdentity.bodyPosition === 'LYING' &&
+              /\b(?:em pe|standing)\b/u.test(cue)
+            )
+              errors.push(issue(path, 'TEXT_IDENTITY_POSITION_CONTRADICTION'));
+          }
+        }
+        const type =
+          phase === 'warmup'
+            ? 'WARM_UP'
+            : phase === 'cooldown'
+              ? 'COOLDOWN'
+              : blueprint.modality === 'GYM_STRENGTH' ||
+                  blueprint.modality === 'HOME_WORKOUT'
+                ? 'STRENGTH'
+                : blueprint.modality === 'CROSSFIT'
+                  ? 'CONDITIONING'
+                  : blueprint.modality === 'MOBILITY'
+                    ? 'MOBILITY'
+                    : (strategy.requiredBlocks.find(
+                        (type) =>
+                          ![
+                            'WARM_UP',
+                            'COOLDOWN',
+                            'MOBILITY',
+                            'TECHNIQUE',
+                          ].includes(type),
+                      ) ?? 'CONDITIONING');
+        return {
+          type,
+          title:
+            phase === 'warmup'
+              ? 'Preparação'
+              : phase === 'cooldown'
+                ? 'Volta à calma'
+                : authored.label,
+          clock: c,
+          activities: b.activities,
+        } as WorkoutPlanDraftV14['sessions'][number]['blocks'][number];
+      });
+    return {
+      weekday: slot.weekday ?? weekdays[i],
+      label: authored.label,
+      blocks,
+      progression: [],
+    };
+  });
+  if (
+    !blueprint.targeted &&
+    signatures.length > 1 &&
+    new Set(signatures).size === 1 &&
+    (program.weeklyDesign !== 'REPEATED_PRACTICE' ||
+      program.weeklyRationale.trim().length < 40)
+  )
+    errors.push(
+      issue(
+        'weeklyRationale',
+        'IDENTICAL_WEEK_REQUIRES_JUSTIFIED_PRACTICE',
+        'QUALITY',
+      ),
+    );
+  if (!blueprint.targeted && beginner) {
+    for (let i = 0; i < blueprint.slots.length; i += 1)
+      for (let k = i + 1; k < blueprint.slots.length; k += 1) {
+        const a = blueprint.slots[i].weekday,
+          b = blueprint.slots[k].weekday;
+        if (!a || !b || !fatiguing[i] || !fatiguing[k]) continue;
+        const gap = Math.abs(weekdays.indexOf(a) - weekdays.indexOf(b));
+        const patterns = program.slots[
+          blueprint.slots[i].key
+        ].main.activities.map((x) => x.movementPattern);
+        if (
+          (gap === 1 || gap === 6) &&
+          program.slots[blueprint.slots[k].key].main.activities.some((x) =>
+            patterns.includes(x.movementPattern),
+          )
+        )
+          errors.push(
+            issue(
+              'slots',
+              'CONSECUTIVE_BEGINNER_OVERLAPPING_HARD_SESSIONS',
+              'SAFETY',
+            ),
+          );
+      }
+  }
+  if (errors.length) throw new WorkoutDraftCompilationError(errors);
+  const candidate = compileWorkoutDraftV14(
+    {
+      draftVersion: 14,
+      modality: strategy.modality,
+      objective:
+        strategy.objective.status === 'NOT_SET'
+          ? 'GENERAL_HEALTH'
+          : strategy.objective.value,
+      title: program.title,
+      sessions,
+      progression: [],
+      adaptationRules: [
+        ...program.adaptationRules,
+        program.weeklyRationale,
+        ...blueprint.slots.map((s) => program.slots[s.key].recovery),
+        (context.training.sessionDurationMinutes.status === 'INFERRED'
+          ? `Duração proposta ajustável: até ${context.training.sessionDurationMinutes.value} minutos; não é um tempo informado por você. `
+          : '') +
+          'O teto de cada bloco inclui execução e pausas. Não acelere para concluir séries; interrompa ao atingir o teto e reavalie o volume.',
+      ],
+    },
+    context,
+    strategy,
+    15,
+  );
+  // Positional compile keys are mechanical; never expose an invented weekday.
+  return {
+    ...candidate,
+    sessions: candidate.sessions.map((s, i) => {
+      if (blueprint.slots[i].weekday) return s;
+      const { weekday: omitted, ...unscheduled } = s;
+      void omitted;
+      return unscheduled;
+    }),
+  };
+}
+
+export type WeeklyFailureClass =
+  | 'STRUCTURE'
+  | 'TECHNICAL_DECISION'
+  | 'MISSING_EVIDENCE'
+  | 'UNSAFE';
+export function classifyWeeklyFailure(
+  i: WorkoutPlanValidationIssue,
+): WeeklyFailureClass {
+  if (
+    [
+      'LIMITATION_CONFLICT',
+      'INTENSITY_EXCESSIVE',
+      'TECHNICAL_MOVEMENT_UNSAFE',
+      'VOLUME_EXCESSIVE',
+      'ENVIRONMENT_INCOMPATIBLE',
+      'MODALITY_MISMATCH',
+      'SUBSTITUTION_FUNCTION_MISMATCH',
+    ].includes(i.code)
+  )
+    return 'UNSAFE';
+  if (i.reason === 'UNCONFIRMED_HOME_SUPPORT') return 'TECHNICAL_DECISION'; // replace proposal, never add evidence/authorization
+  // A new proposal may replace unavailable equipment with an ALREADY
+  // authorized alternative. This does not establish equipment ownership.
+  if (
+    i.code === 'EQUIPMENT_UNAVAILABLE' &&
+    i.reason === 'EQUIPMENT_NOT_CONFIRMED'
+  )
+    return 'TECHNICAL_DECISION';
+  // An unsafe increase stays INVALID. Allow one new technical decision to
+  // remove or reduce the proposed progression; the whole plan is recompiled
+  // and every original safety limit is enforced again before acceptance.
+  if (
+    i.code === 'AGGRESSIVE_PROGRESSION' &&
+    [
+      'SCOPED_INCREASE_EXCEEDS_CAP',
+      'PROGRESSION_BASE_OR_DIRECTION_INVALID',
+      'PROGRESSION_NEGATIVE_RESULT',
+      'SIMULTANEOUS_PROGRESSIONS',
+      'OVERLAPPING_SCOPES_OR_VARIABLES',
+    ].includes(i.reason ?? '')
+  )
+    return 'TECHNICAL_DECISION';
+  if (
+    i.category === 'EVIDENCE' ||
+    /UNAUTHORIZED_EXACT|EQUIPMENT_UNAVAILABLE/u.test(i.code)
+  )
+    return 'MISSING_EVIDENCE';
+  if (
+    [
+      'OVERLAPPING_SCOPES_OR_VARIABLES',
+      'SIMULTANEOUS_PROGRESSIONS',
+      'PROGRESSION_BASE_OR_DIRECTION_INVALID',
+    ].includes(i.reason ?? '')
+  )
+    return 'TECHNICAL_DECISION';
+  if (i.category === 'STRUCTURAL') return 'STRUCTURE';
+  if (i.category === 'PRESCRIPTION' || i.category === 'QUALITY')
+    return 'TECHNICAL_DECISION';
+  return 'UNSAFE';
+}
+export function weeklyProgramRepairAllowed(
+  issues: readonly WorkoutPlanValidationIssue[],
+): boolean {
+  const errors = issues.filter((i) => i.severity === 'ERROR');
+  return (
+    errors.length > 0 &&
+    errors.every((i) =>
+      ['STRUCTURE', 'TECHNICAL_DECISION'].includes(classifyWeeklyFailure(i)),
+    )
+  );
+}

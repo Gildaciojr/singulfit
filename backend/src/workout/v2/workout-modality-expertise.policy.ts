@@ -8,11 +8,17 @@ import type {
   WorkoutPlanValidationIssue,
 } from './workout-plan-v2.contract';
 
-function positiveExecutionText(text: string): string {
-  return text
+function positiveExecutionText(text: string, revision = 14): string {
+  const normalized = text
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
+    .toLowerCase();
+  if (revision >= 15)
+    return normalized.replace(
+      /\b(?:nao\s+(?:(?:faca|pratique|realize|inicie|comece)\s+)?|evite\s+|sem\s+)(?:a\s+|o\s+)?(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)\b/gu,
+      ' ',
+    );
+  return normalized
     .split(/[.;!\n]/u)
     .filter((part) => !/^\s*(?:nao|evite|sem)\b/u.test(part))
     .join(' ');
@@ -22,12 +28,14 @@ export function workoutModalityActivityIssue(
   activity: WorkoutActivityV2,
   block: WorkoutBlockType,
   strategy: WorkoutPlanningStrategy,
+  revision = 14,
 ): WorkoutPlanValidationIssue | null {
   const walking =
     strategy.modality === 'WALKING' &&
     strategy.runningTransitionAuthorized !== true;
   const text = positiveExecutionText(
     `${activity.name}. ${activity.instruction}`,
+    revision,
   );
   const runningText =
     /\b(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)\b/u.test(
@@ -58,6 +66,7 @@ export function workoutModalityActivityIssue(
 export function workoutModalityPlanIssues(
   candidate: GeneratedWorkoutPlanV2Candidate,
   strategy: WorkoutPlanningStrategy,
+  revision = 14,
 ): readonly WorkoutPlanValidationIssue[] {
   const issues = candidate.sessions.flatMap((session) =>
     session.blocks.flatMap((block) =>
@@ -66,6 +75,7 @@ export function workoutModalityPlanIssues(
           activity,
           block.type,
           strategy,
+          revision,
         );
         return issue ? [issue] : [];
       }),
@@ -89,7 +99,7 @@ export function workoutModalityPlanIssues(
     if (
       publicTexts.some((text) =>
         /\b(?:corrida|correr|trote|trotes|jogging|sprints?|run|fartlek)\b/u.test(
-          positiveExecutionText(text),
+          positiveExecutionText(text, revision),
         ),
       )
     )

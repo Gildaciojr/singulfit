@@ -48,6 +48,7 @@ import {
   ProfileQuestionSpecificationService,
 } from './profile-question.service';
 import { COACH_PROACTIVE_SOURCE } from '../../automation/coach-proactive.contract';
+import { workoutDurableContinuation } from '../../workout/v2/execution/workout-durable-continuation.contract';
 
 const ROLLOUT_ORIGIN = 'INTERNAL_PROFILE_ACQUISITION_ROLLOUT';
 const WORKOUT_V2_ORIGIN = 'WORKOUT_V2_PRODUCTIVE_GENERATION';
@@ -99,6 +100,145 @@ export class ProfileAcquisitionInternalRolloutService {
         eligible: !!(await this.authorization?.isAllowed(userId)),
       };
     return this.eligibility.evaluate(userId);
+  }
+
+  /** A post-failure fact is not permission to retry a terminal AI operation. */
+  async captureFailedWorkoutFrequency(input: {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    text: string;
+    receivedAt: Date;
+    replyToExternalMessageId: string | null;
+  }): Promise<string | null> {
+    if (
+      input.replyToExternalMessageId ||
+      !isWritingAcquisitionMode(this.config.get().mode)
+    )
+      return null;
+    const answer = this.answerRecognizer.recognize(
+      this.questionSpecifications.forField(
+        CoachProfileAcquisitionField.WEEKLY_FREQUENCY,
+        'MISSING_CONTEXTUAL_FIELD',
+      ),
+      input.text,
+    );
+    if (
+      answer.disposition !== 'RECOGNIZED' ||
+      typeof answer.value !== 'number' ||
+      answer.field !== CoachProfileAcquisitionField.WEEKLY_FREQUENCY
+    )
+      return null;
+    if (
+      await this.prisma.coachProfileAcquisitionCycle.findFirst({
+        where: {
+          userId: input.userId,
+          active: true,
+        },
+        select: { id: true },
+      })
+    )
+      return null;
+    const access = await this.evaluateAccess(input.userId);
+    if (
+      !access.eligible ||
+      (this.config.get().mode === PROFILE_ACQUISITION_MODE.INTERNAL &&
+        !access.internal)
+    )
+      return null;
+    const current = await this.prisma.message.findFirst({
+      where: {
+        id: input.messageId,
+        conversationId: input.conversationId,
+        conversation: { userId: input.userId },
+        direction: MessageDirection.INBOUND,
+        type: MessageType.TEXT,
+      },
+      select: { id: true, content: true, timestamp: true },
+    });
+    if (
+      !current ||
+      current.content !== input.text ||
+      current.timestamp.getTime() !== input.receivedAt.getTime()
+    )
+      return null;
+    const job = await this.prisma.aIJob.findFirst({
+      where: {
+        userId: input.userId,
+        type: 'WORKOUT',
+        createdAt: {
+          gte: new Date(input.receivedAt.getTime() - 24 * 60 * 60 * 1000),
+          lte: input.receivedAt,
+        },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    if (!job || job.status !== 'FAILED') return null;
+    const frozen = workoutDurableContinuation(job.result);
+    if (!frozen || frozen.ownership.userId !== input.userId) return null;
+    const sourceId =
+      frozen.executionContext?.sourceMessageId ??
+      frozen.generationInput.currentRequest?.requestId;
+    if (!sourceId?.trim()) return null;
+    const source = await this.prisma.message.findFirst({
+      where: {
+        id: sourceId,
+        conversationId: input.conversationId,
+        conversation: { userId: input.userId },
+        timestamp: { lte: input.receivedAt },
+      },
+      select: { id: true },
+    });
+    if (!source || source.id !== sourceId) return null;
+    const latest = await this.prisma.scheduledMessage.findFirst({
+      where: {
+        userId: input.userId,
+        conversationId: input.conversationId,
+        status: ScheduledMessageStatus.SENT,
+        sentAt: { lt: input.receivedAt },
+      },
+      orderBy: { sentAt: 'desc' },
+      select: { sentAt: true },
+    });
+    if (!latest?.sentAt) return null;
+    // UUIDs cannot disambiguate simultaneous deliveries. All messages at the
+    // latest delivery instant must belong to the same failed workout request.
+    const delivered = await this.prisma.scheduledMessage.findMany({
+      where: {
+        userId: input.userId,
+        conversationId: input.conversationId,
+        status: ScheduledMessageStatus.SENT,
+        sentAt: latest.sentAt,
+      },
+      select: { context: true },
+    });
+    if (
+      !delivered.length ||
+      delivered.some(
+        ({ context }) =>
+          !context ||
+          typeof context !== 'object' ||
+          Array.isArray(context) ||
+          context.intent !== 'WORKOUT' ||
+          context.sourceMessageId !== sourceId,
+      )
+    )
+      return null;
+    const command = this.mutationFactory.create({
+      userId: input.userId,
+      answer,
+      source: CoachProfileValueSource.USER_REPORTED,
+      referenceDate: input.receivedAt.toISOString(),
+      sourceOperationKey: input.messageId,
+      reason: 'PROFILE_UPDATE',
+    });
+    if (!command) return null;
+    const result = await this.mutationService.execute(command);
+    if (
+      ['REJECTED', 'CONFLICT', 'REQUIRES_CONFIRMATION'].includes(result.status)
+    )
+      return 'Não consegui registrar essa frequência com segurança. Para retomar a coleta, diga “quero treinar 3 vezes por semana”, usando a frequência desejada. Nenhum novo treino foi gerado.';
+    return `Registrei ${answer.value} treinos por semana. Os dados do seu pedido estão preservados, mas a geração anterior falhou. Para autorizar uma nova tentativa, diga “monte meu treino”.`;
   }
 
   async requestWorkoutClarification(input: {
@@ -988,6 +1128,74 @@ export class ProfileAcquisitionInternalRolloutService {
     }
 
     try {
+      // A frequency answers a different, explicit field. Preserve it through
+      // the canonical mutation path while keeping the requested weekdays open.
+      if (
+        cycle.field === CoachProfileAcquisitionField.AVAILABLE_TRAINING_DAYS &&
+        this.isProductiveOrigin(cycle.origin)
+      ) {
+        const inlineFrequency = productiveWorkoutProfileFacts(
+          message.content,
+        ).weeklyFrequency;
+        const frequency = this.answerRecognizer.recognize(
+          this.questionSpecifications.forField(
+            CoachProfileAcquisitionField.WEEKLY_FREQUENCY,
+            'MISSING_CONTEXTUAL_FIELD',
+          ),
+          answer.disposition === 'RECOGNIZED'
+            ? inlineFrequency?.evidence === 'EXPLICIT'
+              ? String(inlineFrequency.value)
+              : ''
+            : message.content,
+        );
+        if (
+          frequency.disposition === 'RECOGNIZED' &&
+          typeof frequency.value === 'number' &&
+          frequency.field === CoachProfileAcquisitionField.WEEKLY_FREQUENCY
+        ) {
+          const command = this.mutationFactory.create({
+            userId: cycle.userId,
+            answer: frequency,
+            source: CoachProfileValueSource.USER_REPORTED,
+            referenceDate: message.timestamp.toISOString(),
+            sourceOperationKey: message.id,
+            reason: 'INITIAL_ANSWER',
+          });
+          const mutation = command
+            ? await this.mutationService.execute(command)
+            : null;
+          if (
+            mutation &&
+            !['REJECTED', 'CONFLICT', 'REQUIRES_CONFIRMATION'].includes(
+              mutation.status,
+            )
+          ) {
+            if (answer.disposition === 'UNRELATED') {
+              await this.publishQuestion({
+                userId: cycle.userId,
+                conversationId: message.conversationId,
+                sourceMessageId: message.id,
+                content: `Registrei ${frequency.value} treinos por semana. Em quais dias da semana você pode treinar?`,
+              });
+              await this.cycleService.releaseResponseClaim({
+                userId: cycle.userId,
+                cycleId: cycle.id,
+                claimCode: claim.claimCode,
+                previousResultCode:
+                  'REPROMPT:' + this.responseToken(message.id),
+              });
+              return this.captureResult(
+                true,
+                false,
+                true,
+                'ANSWER_PERSISTED',
+                cycle.id,
+                cycle.field,
+              );
+            }
+          }
+        }
+      }
       if (
         answer.disposition === 'INVALID' ||
         answer.disposition === 'UNRELATED' ||

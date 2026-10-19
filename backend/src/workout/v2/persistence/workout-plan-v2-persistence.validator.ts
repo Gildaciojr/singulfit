@@ -192,21 +192,50 @@ export class WorkoutPlanV2PersistenceValidator {
     input: PersistWorkoutPlanV2Input,
     projection: WorkoutPlanV2Projection,
   ): void {
+    // UUID order is not prescription order. Match the immutable projection's
+    // identities, then compare every persisted value exactly as before. This
+    // also supports historical rows without introducing a position column.
+    const dayOrder = new Map(
+      projection.days.map((day, index) => [day.dayNumber, index]),
+    );
     const persistedProjection = {
       title: persisted.title,
       generatedAt: persisted.generatedAt.toISOString(),
-      days: persisted.days.map((day) => ({
-        dayNumber: day.dayNumber,
-        weekday: day.weekday ?? null,
-        title: day.title,
-        exercises: day.exercises.map((exercise) => ({
-          exerciseName: exercise.exerciseName,
-          sets: exercise.sets,
-          reps: exercise.reps,
-          restSeconds: exercise.restSeconds,
-          notes: exercise.notes,
-        })),
-      })),
+      days: [...persisted.days]
+        .sort(
+          (a, b) =>
+            (dayOrder.get(a.dayNumber) ?? -1) -
+            (dayOrder.get(b.dayNumber) ?? -1),
+        )
+        .map((day) => {
+          const expected = projection.days.find(
+            (entry) => entry.dayNumber === day.dayNumber,
+          );
+          const exerciseOrder = new Map(
+            expected?.exercises.map((exercise, index) => [
+              exercise.notes,
+              index,
+            ]) ?? [],
+          );
+          return {
+            dayNumber: day.dayNumber,
+            weekday: day.weekday ?? null,
+            title: day.title,
+            exercises: [...day.exercises]
+              .sort(
+                (a, b) =>
+                  (exerciseOrder.get(a.notes) ?? -1) -
+                  (exerciseOrder.get(b.notes) ?? -1),
+              )
+              .map((exercise) => ({
+                exerciseName: exercise.exerciseName,
+                sets: exercise.sets,
+                reps: exercise.reps,
+                restSeconds: exercise.restSeconds,
+                notes: exercise.notes,
+              })),
+          };
+        }),
     };
     const expectedProjection = {
       title: projection.title,

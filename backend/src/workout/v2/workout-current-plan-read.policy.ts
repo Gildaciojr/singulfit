@@ -11,6 +11,13 @@ function normalize(message: string): string {
 export function isWorkoutCurrentPlanRead(message: string | undefined): boolean {
   if (!message?.trim()) return false;
   const text = normalize(message);
+  // A topic/owned reference is a read request, never consent to replace a plan.
+  if (
+    /^(?:treinos?|treino em casa|quero meu treino|(?:meu )?proximo treino)$/u.test(
+      text,
+    )
+  )
+    return true;
   if (
     /^(?:qual|quando e) (?:e )?meu proximo treino$|^o que (?:eu )?treino depois$|^hoje e (?:dia de )?descanso$/u.test(
       text,

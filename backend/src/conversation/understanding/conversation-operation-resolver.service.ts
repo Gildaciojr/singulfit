@@ -13,6 +13,7 @@ import { isFullPlanReplacementRequest } from './full-plan-replacement.policy';
 import { isNutritionAdvice } from './nutrition-request.policy';
 import { affirmativePlanningText } from './planning-request-polarity.policy';
 import { ConversationMessageNormalizerService } from './conversation-message-normalizer.service';
+import { isWorkoutCurrentPlanRead } from '../../workout/v2/workout-current-plan-read.policy';
 
 @Injectable()
 export class ConversationOperationResolverService {
@@ -76,6 +77,7 @@ export class ConversationOperationResolverService {
     }
     if (
       isNutritionCurrentPlanRead(message.folded) ||
+      isWorkoutCurrentPlanRead(message.folded) ||
       /^(?:e\s+)?(?:hoje|amanha|segunda(?:-feira)?|terca(?:-feira)?|quarta(?:-feira)?|quinta(?:-feira)?|sexta(?:-feira)?|sabado|domingo)$/u.test(
         text,
       ) ||

@@ -266,6 +266,67 @@ function setup(options?: {
 }
 
 describe('WorkoutPlanV2PersistenceService', () => {
+  it('matches canonical exercise identities across UUID order without accepting changed or missing prescriptions', () => {
+    const generation = pendingGeneration();
+    const output = {
+      ...generation.output,
+      sessions: generation.output.sessions.map((session) => ({
+        ...session,
+        blocks: session.blocks.map((block) => ({
+          ...block,
+          activities: [
+            ...block.activities,
+            ...block.activities.map((activity) => ({
+              ...activity,
+              activityKey: `${activity.activityKey}-second`,
+              name: 'Outro movimento sintético',
+            })),
+          ],
+        })),
+      })),
+    };
+    const request = input({ ...generation, output });
+    const validator = new WorkoutPlanV2PersistenceValidator();
+    const projection = validator.validateInput(request).projection;
+    const base = persisted();
+    const row = {
+      ...base,
+      title: projection.title,
+      generatedAt: projection.generatedAt,
+      days: projection.days.map((day) => ({
+        ...base.days[0],
+        ...day,
+        exercises: day.exercises
+          .map((exercise, index) => ({
+            ...base.days[0].exercises[0],
+            ...exercise,
+            id: `uuid-${index}`,
+          }))
+          .reverse(),
+      })),
+    };
+    const before = JSON.stringify(row);
+    expect(() =>
+      validator.assertIdempotentMatch(row, request, projection),
+    ).not.toThrow();
+    expect(JSON.stringify(row)).toBe(before);
+    for (const exercises of [
+      row.days[0].exercises.slice(1),
+      row.days[0].exercises.map((exercise, index) =>
+        index === 0 ? { ...exercise, reps: '999' } : exercise,
+      ),
+      row.days[0].exercises.map((exercise, index) =>
+        index === 0 ? { ...exercise, notes: 'unrelated metadata' } : exercise,
+      ),
+    ])
+      expect(() =>
+        validator.assertIdempotentMatch(
+          { ...row, days: [{ ...row.days[0], exercises }] },
+          request,
+          projection,
+        ),
+      ).toThrow();
+  });
   it('persists the AI weekday rather than slicing available days', async () => {
     const test = setup();
     const generation = pendingGeneration();

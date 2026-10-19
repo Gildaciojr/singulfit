@@ -7,6 +7,7 @@ import {
   UserRole,
 } from '@prisma/client';
 import { createHash } from 'crypto';
+import { DURABLE_TEXT_REVISION } from '../../ai/durable-text-operation.contract';
 import { EventBusService } from '../../event-bus/event-bus.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PROFILE_ACQUISITION_INTENT } from '../coach-adaptive-profile-collector.contract';
@@ -134,6 +135,7 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
             }),
           ),
       },
+      aIJob: { findFirst: jest.fn().mockResolvedValue(null) },
       subscription: {
         findFirst: jest
           .fn()
@@ -173,6 +175,7 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
       },
       scheduledMessage: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       message: {
         findFirst: jest.fn().mockResolvedValue({
@@ -343,6 +346,145 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
       cycles,
     };
   }
+
+  it.each([
+    ['FAILED', 'admin-id', true, 'WORKOUT'],
+    ['COMPLETED', 'admin-id', true, 'WORKOUT'],
+    ['PROCESSING', 'admin-id', true, 'WORKOUT'],
+    ['FAILED', 'another-user', true, 'WORKOUT'],
+    ['FAILED', 'admin-id', false, 'WORKOUT'],
+    ['FAILED', 'admin-id', true, 'NUTRITION'],
+    ['FAILED', 'admin-id', true, 'MIXED'],
+    ['FAILED', 'admin-id', true, 'MISSING'],
+  ] as const)(
+    'keeps post-failure frequency contextual without reopening %s (owner=%s, owned source=%s, latest=%s)',
+    async (status, ownerId, ownedSource, latestTopic) => {
+      const s = subject('PRODUCTIVE');
+      s.prisma.scheduledMessage.findFirst.mockResolvedValue(
+        latestTopic === 'MISSING' ? null : { sentAt },
+      );
+      s.prisma.scheduledMessage.findMany.mockResolvedValue(
+        latestTopic === 'MIXED'
+          ? [
+              {
+                context: {
+                  intent: 'WORKOUT',
+                  sourceMessageId: 'original-request',
+                },
+              },
+              { context: { intent: 'DIET', sourceMessageId: 'another-topic' } },
+            ]
+          : [
+              {
+                context: {
+                  intent: latestTopic,
+                  sourceMessageId: 'original-request',
+                },
+              },
+            ],
+      );
+      const questions = new ProfileQuestionSpecificationService(
+        new CoachProfileFieldRegistryService(),
+      );
+      const recognizer = new ProfileAnswerRecognizerService(
+        new CoachProfileFieldRegistryService(),
+      );
+      s.questionSpecifications.forField.mockImplementation(
+        (
+          ...args: Parameters<ProfileQuestionSpecificationService['forField']>
+        ) => questions.forField(...args),
+      );
+      s.answerRecognizer.recognize.mockImplementation(
+        (...args: Parameters<ProfileAnswerRecognizerService['recognize']>) =>
+          recognizer.recognize(...args),
+      );
+      s.prisma.aIJob.findFirst.mockResolvedValue({
+        id: 'failed-job',
+        status,
+        result: {
+          durableTextOperation: {
+            revision: DURABLE_TEXT_REVISION,
+            requestInput: '{}',
+            executionContext: JSON.stringify({
+              applicationInput: {
+                ownership: {
+                  userId: ownerId,
+                  profileId: 'synthetic-profile',
+                },
+                generationInput: {
+                  userId: ownerId,
+                  referenceDate: sentAt.toISOString(),
+                  currentRequest: { requestId: 'original-request' },
+                  snapshot: {},
+                  recognizedContext: {},
+                  decision: {},
+                },
+              },
+            }),
+            deadlineAt: answerAt.toISOString(),
+            attempts: [],
+            repairInput: null,
+            initialValidated: true,
+            accountingIssue: null,
+          },
+        },
+      });
+      s.prisma.message.findFirst
+        .mockResolvedValueOnce({
+          id: 'answer-message-id',
+          content: '3 vezes na semana',
+          timestamp: answerAt,
+          conversationId: 'conversation-id',
+          replyToExternalMessageId: null,
+        })
+        .mockResolvedValueOnce({
+          id: ownedSource ? 'original-request' : 'different-source',
+          content: 'Monte meu treino',
+          timestamp: sentAt,
+          conversationId: 'conversation-id',
+          replyToExternalMessageId: null,
+        });
+      const result = await s.service.captureFailedWorkoutFrequency({
+        userId: 'admin-id',
+        conversationId: 'conversation-id',
+        messageId: 'answer-message-id',
+        text: '3 vezes na semana',
+        receivedAt: answerAt,
+        replyToExternalMessageId: null,
+      });
+      if (
+        status === 'FAILED' &&
+        ownerId === 'admin-id' &&
+        ownedSource &&
+        latestTopic === 'WORKOUT'
+      ) {
+        expect(result).toContain('Para autorizar uma nova tentativa');
+        expect(s.mutationService.execute).toHaveBeenCalledTimes(1);
+        expect(s.mutationFactory.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            userId: 'admin-id',
+            source: 'USER_REPORTED',
+            sourceOperationKey: 'answer-message-id',
+            answer: expect.objectContaining({
+              field: 'WEEKLY_FREQUENCY',
+              value: 3,
+            }),
+          }),
+        );
+      } else {
+        expect(result).toBeNull();
+        expect(s.mutationService.execute).not.toHaveBeenCalled();
+      }
+      expect(s.prisma.aIJob.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: 'admin-id',
+            type: 'WORKOUT',
+          }),
+        }),
+      );
+    },
+  );
 
   it.each(new CoachProfileFieldRegistryService().all())(
     'materializes and authorizes the selected $field for commercial USER',
@@ -2125,6 +2267,71 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
       }),
     );
   });
+
+  it.each(['3x', 'três vezes', '3 dias', '3 vezes na semana'])(
+    'captures frequency while awaiting weekdays without ending the owned cycle: %s',
+    async (text) => {
+      const s = subject('PRODUCTIVE');
+      const questions = new ProfileQuestionSpecificationService(
+        new CoachProfileFieldRegistryService(),
+      );
+      const recognizer = new ProfileAnswerRecognizerService(
+        new CoachProfileFieldRegistryService(),
+      );
+      s.questionSpecifications.forField.mockImplementation(
+        (
+          ...args: Parameters<ProfileQuestionSpecificationService['forField']>
+        ) => questions.forField(...args),
+      );
+      s.answerRecognizer.recognize.mockImplementation(
+        (...args: Parameters<ProfileAnswerRecognizerService['recognize']>) =>
+          recognizer.recognize(...args),
+      );
+      s.prisma.coachProfileAcquisitionCycle.findFirst.mockReset();
+      s.prisma.coachProfileAcquisitionCycle.findFirst.mockResolvedValue(
+        activeCycle({
+          field: CoachProfileAcquisitionField.AVAILABLE_TRAINING_DAYS,
+          origin: 'WORKOUT_V2_PRODUCTIVE_GENERATION:original-request',
+        }),
+      );
+      s.prisma.message.findFirst.mockResolvedValue({
+        id: 'answer-message-id',
+        content: text,
+        timestamp: answerAt,
+        conversationId: 'conversation-id',
+        replyToExternalMessageId: null,
+      });
+      await expect(
+        s.service.captureActiveResponse({
+          userId: 'admin-id',
+          messageId: 'answer-message-id',
+        }),
+      ).resolves.toMatchObject({
+        handled: true,
+        persisted: true,
+        reason: 'ANSWER_PERSISTED',
+      });
+      expect(s.mutationFactory.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'admin-id',
+          answer: expect.objectContaining({
+            field: CoachProfileAcquisitionField.WEEKLY_FREQUENCY,
+            value: 3,
+          }),
+          source: 'USER_REPORTED',
+        }),
+      );
+      expect(s.cycles.complete).not.toHaveBeenCalled();
+      expect(s.tx.outboundMessage.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            content:
+              'Registrei 3 treinos por semana. Em quais dias da semana você pode treinar?',
+          }),
+        }),
+      );
+    },
+  );
 
   it('persists Academia for TRAINING_ENVIRONMENT without publishing an invalid-answer reprompt', async () => {
     const test = subject();

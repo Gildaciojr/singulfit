@@ -1,6 +1,7 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import {
   ActivityLevel,
+  CoachProfileAcquisitionField,
   FitnessGoal,
   Gender,
   MemoryType,
@@ -570,10 +571,68 @@ export class ActivationOnboardingService {
         const keepStep = Boolean(
           safetyReply || interruption || outOfOrder || staleDietaryConfirmation,
         );
+        let transitionContent = current.content;
+        const dietaryAnswer =
+          current.content.currentState ===
+          ACTIVATION_ONBOARDING_STATE.ASK_RESTRICTIONS
+            ? this.dietary.read(message.content)
+            : null;
+        if (
+          !keepStep &&
+          dietaryAnswer?.specifiedCategories.includes('allergies') &&
+          dietaryAnswer.allergies.length === 0 &&
+          current.content.dietary?.status === 'UNKNOWN'
+        ) {
+          const [priorNutrition, priorAllergies] = await Promise.all([
+            transaction.nutritionProfile.findUnique({
+              where: { userId: input.userId },
+              select: { allergies: true },
+            }),
+            transaction.coachProfileFieldValue.findMany({
+              where: {
+                userId: input.userId,
+                field: CoachProfileAcquisitionField.ALLERGIES,
+                isActive: true,
+              },
+              select: { textListValue: true },
+            }),
+          ]);
+          const previous = [
+            ...(Array.isArray(priorNutrition?.allergies)
+              ? priorNutrition.allergies.flatMap((item) => {
+                  const description =
+                    typeof item === 'string'
+                      ? item
+                      : this.isRecord(item)
+                        ? (item.description ?? item.name ?? item.value)
+                        : undefined;
+                  return typeof description === 'string' && description.trim()
+                    ? [description.trim()]
+                    : [];
+                })
+              : []),
+            ...priorAllergies.flatMap((item) =>
+              Array.isArray(item.textListValue)
+                ? item.textListValue.filter(
+                    (value): value is string => typeof value === 'string',
+                  )
+                : [],
+            ),
+          ];
+          if (previous.length)
+            transitionContent = {
+              ...current.content,
+              dietary: {
+                ...current.content.dietary,
+                allergies: [...new Set(previous)],
+                allergiesExplicit: true,
+              },
+            };
+        }
         const transition =
           keepStep || current.content.lastProcessedMessageId === message.id
             ? { content: current.content }
-            : this.transition(current.content, message.content, now);
+            : this.transition(transitionContent, message.content, now);
         const content: ActivationOnboardingSessionContent = {
           ...transition.content,
           lastProcessedMessageId: keepStep
@@ -958,6 +1017,14 @@ export class ActivationOnboardingService {
       commercialGoal: content.answers.commercialGoal,
       desiredResultText: content.answers.desiredResultText,
       restrictions: content.answers.restrictions,
+      dietaryDeclaration:
+        content.dietary?.status === 'CONFIRMED'
+          ? {
+              confirmed: true,
+              specifiedCategories: [...content.dietary.specifiedCategories],
+              intolerances: [...content.dietary.intolerances],
+            }
+          : null,
       allergies:
         content.dietary?.status === 'CONFIRMED' &&
         content.dietary.allergiesExplicit
@@ -1079,15 +1146,37 @@ export class ActivationOnboardingService {
       } else {
         const parsed = this.dietary.read(text);
         if (!parsed) return { content };
+        const conflictingAbsence =
+          parsed.allergiesExplicit &&
+          parsed.allergies.length === 0 &&
+          dietary.allergies.length > 0 &&
+          !this.dietary.isCorrection(text);
         dietary =
-          dietary.status !== 'UNKNOWN'
+          dietary.status !== 'UNKNOWN' || conflictingAbsence
             ? this.mergeDietary(
                 dietary,
                 parsed,
-                dietary.status === 'CONFIRMATION_PENDING' &&
+                (conflictingAbsence ||
+                  dietary.status === 'CONFIRMATION_PENDING') &&
                   !this.dietary.isCorrection(text),
               )
             : { ...parsed, returnState: dietary.returnState };
+        // The combined question already elicited an explicit negative. Only
+        // first declarations without a conflicting positive need no second yes.
+        if (
+          parsed.specifiedCategories.length === 4 &&
+          parsed.rawRestrictions.length === 0 &&
+          dietary.rawRestrictions.length === 0 &&
+          dietary.allergies.length === 0 &&
+          dietary.intolerances.length === 0 &&
+          content.dietary?.status === 'UNKNOWN'
+        ) {
+          dietary = { ...dietary, status: 'CONFIRMED' };
+          answers.restrictions = [];
+          currentState =
+            dietary.returnState ??
+            ACTIVATION_ONBOARDING_STATE.ASK_DESIRED_RESULT;
+        }
       }
     } else if (
       currentState === ACTIVATION_ONBOARDING_STATE.WAITING_START_CONFIRMATION

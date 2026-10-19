@@ -1,5 +1,9 @@
 import type { Prisma } from '@prisma/client';
 import type { OpenAIJsonSchema } from '../../ai/interfaces/openai.interface';
+import { WORKOUT_PLANNING_V2_PROMPT_V14 } from './workout-v14.prompt';
+import { WORKOUT_PLANNING_V2_PROMPT_V15 } from './workout-weekly-program.prompt';
+export { WORKOUT_PLANNING_V2_PROMPT_V15 } from './workout-weekly-program.prompt';
+export { WORKOUT_PLANNING_V2_PROMPT_V14 } from './workout-v14.prompt';
 import {
   WORKOUT_WORK_FORMATS,
   WORKOUT_IDENTITY_PLANES,
@@ -830,7 +834,28 @@ LOAD_KG pertence a load; PERCENT_1RM exige referência ONE_REP_MAX_KG em context
 `.trim() +
     '\nCONTRATO V12: STRENGTH exige prescription.execution; MOBILITY com repetitions não nulo também exige execução tipada. repetitions deve concordar com execution em dose, unidade e lateralidade; nome, instrução e alerts devem concordar com load/enduranceMetrics. Uma carga recomendada ajustável não é um fato confirmado inventado.',
 });
-export const WORKOUT_PLANNING_V2_PROMPT = WORKOUT_PLANNING_V2_PROMPT_V12;
+/** Immutable revision: V12 remains available for existing operations and documents. */
+export const WORKOUT_PLANNING_V2_PROMPT_V13 = Object.freeze({
+  ...WORKOUT_PLANNING_V2_PROMPT_V12,
+  name: 'workout_planning_v2_v13',
+  version: 13,
+  schema: Object.freeze({
+    ...WORKOUT_PLANNING_V2_PROMPT_V12.schema,
+    name: 'workout_plan_v2_v13',
+  }),
+  instructions:
+    WORKOUT_PLANNING_V2_PROMPT_V12.instructions +
+    `
+CONTRATO EXECUTÁVEL V13 (prevalece sobre representações anteriores):
+EXECUÇÃO NATIVA: TIMED usa durationSeconds/workSeconds/rounds/recoverySeconds e ENDURANCE usa durationMinutes; nesses dois tipos prescription.execution=null, sem duplicar a execução nativa. Esforço e métricas permanecem nos campos próprios de prescription.
+INTENSIDADE: BEGINNER nunca recebe HIGH, falha técnica ou esforço máximo. Limitações e sinais de segurança limitam a intensidade a LIGHT; uma preferência não supera esse limite. Preserve a decisão técnica de exercícios e split dentro desses limites, sem reclassificar uma dose intensa como moderada.
+DOSE: preencha minimum e maximum positivos para COUNT, SECONDS e METERS; repetitions repete exatamente a dose tipada. '8 por lado' é perSide=true, alternating=false; '8 por lado alternando lados' exige ambos true. Alternância não é sinônimo de lateralidade. Segundos não são contagens. MAXIMUM_TECHNICAL_REPS fica restrito a usuários aptos, com relógio e técnica, nunca por omissão de uma dose.
+RELÓGIOS: durationSeconds está SEMPRE em segundos: 5 minutos = 300 segundos. Se work existe, representa o relógio TOTAL compartilhado do bloco, não o tempo de um movimento. Se TIMED representa uma estação repetida em work, use rounds=1 e a duração dessa estação; as voltas pertencem apenas ao bloco. Fora de relógio compartilhado, TIMED inclui todas as suas voltas e recuperações. Para ROUNDS/CONTINUOUS sequenciais, some doses por série, por lado, voltas e descansos antes de escolher o relógio. Nunca crie um clock menor que a dose mínima. Use work=null quando não há relógio real. Budget de sessão inclui pausas e transições; não preencha tempo artificialmente com mobilidade.
+CASA: BODYWEIGHT autoriza corpo e chão, não cadeira, caixa, mesa, banco, degrau, parede ou apoio elevado não confirmado. Não proponha uma variante que dependa deles em nome, instrução ou substituição. Equipamentos extras precisam estar confirmados e estruturados. Em dúvida escolha uma execução livre no chão, sem assumir infraestrutura doméstica.
+PROGRESSÃO: somente uma variável por vez, após sessões concluídas, toleradas e recuperação adequada. Respeite maximumWeeklyIncreasePercent da strategy como teto conservador, não como meta obrigatória. Não prescreva 'mais uma série' como aumento de 10% quando 3→4 séries significa 33%. Sem base quantificável, mantenha ou reavalie; não invente evolução realizada. Regras condicionais descrevem condição e ação claras, subordinadas à dor, restrições e histórico. Não gere progressão de corrida em WALKING sem autorização.
+VERIFICAÇÃO FINAL: confirme calendário/sessionCount, doses completas, relógios executáveis, equipamento textual e estruturado, foco muscular real e recuperação antes de responder. Não preencha mínimos numéricos com null nem use defaults para fatos desconhecidos.`,
+});
+export const WORKOUT_PLANNING_V2_PROMPT = WORKOUT_PLANNING_V2_PROMPT_V15;
 
 /** Keep the strict candidate schema, restricting every equipment array per request. */
 export function workoutSchemaForAuthorizedEquipment(
@@ -839,13 +864,19 @@ export function workoutSchemaForAuthorizedEquipment(
     | typeof WORKOUT_PLANNING_V2_PROMPT_V9
     | typeof WORKOUT_PLANNING_V2_PROMPT_V10
     | typeof WORKOUT_PLANNING_V2_PROMPT_V11
-    | typeof WORKOUT_PLANNING_V2_PROMPT_V12 = WORKOUT_PLANNING_V2_PROMPT,
+    | typeof WORKOUT_PLANNING_V2_PROMPT_V12
+    | typeof WORKOUT_PLANNING_V2_PROMPT_V13
+    | typeof WORKOUT_PLANNING_V2_PROMPT_V14
+    | typeof WORKOUT_PLANNING_V2_PROMPT_V15 = WORKOUT_PLANNING_V2_PROMPT_V14,
+  strategy?: import('./workout-planning-strategy.contract').WorkoutPlanningStrategy,
 ): OpenAIJsonSchema {
+  if (definition.version >= 15)
+    throw new Error('WORKOUT_WEEKLY_BLUEPRINT_REQUIRED');
   const allowed = [...new Set(authorizedEquipment)];
   function objectSchema(
     value: Readonly<Record<string, unknown>>,
   ): Record<string, unknown> {
-    return Object.fromEntries(
+    const result = Object.fromEntries(
       Object.entries(value).map(([key, property]) => [
         key,
         key === 'equipment'
@@ -857,9 +888,76 @@ export function workoutSchemaForAuthorizedEquipment(
                 ...(allowed.length > 0 ? { enum: allowed } : {}),
               },
             }
-          : nested(property),
+          : key === 'intensity' &&
+              definition.version >= 13 &&
+              strategy &&
+              ((strategy.experience.status !== 'NOT_SET' &&
+                strategy.experience.value === 'BEGINNER') ||
+                strategy.intensityPolicy.qualitativeLevel === 'LIGHT') &&
+              property !== null &&
+              typeof property === 'object' &&
+              'enum' in property &&
+              Array.isArray(property.enum)
+            ? {
+                ...property,
+                enum: property.enum.filter(
+                  (level: unknown) =>
+                    level !== 'HIGH' &&
+                    (strategy.intensityPolicy.qualitativeLevel !== 'LIGHT' ||
+                      level !== 'MODERATE'),
+                ),
+              }
+            : nested(property),
       ]),
     );
+    // Required STRENGTH doses are not nullable in new generations. Keep the
+    // maximum-technical-reps branch explicit; legacy schemas are untouched.
+    if (
+      definition.version >= 13 &&
+      value.properties &&
+      typeof value.properties === 'object' &&
+      'kind' in value.properties &&
+      'sets' in value.properties &&
+      'prescription' in value.properties
+    ) {
+      const execution = prescriptionSchema.properties.execution.anyOf[0];
+      const numeric = { type: 'number', exclusiveMinimum: 0 };
+      const dose = {
+        ...execution,
+        properties: {
+          ...execution.properties,
+          kind: { type: 'string', enum: ['COUNT', 'SECONDS', 'METERS'] },
+          minimum: numeric,
+          maximum: numeric,
+        },
+      };
+      const technical = {
+        ...execution,
+        properties: {
+          ...execution.properties,
+          kind: { type: 'string', enum: ['MAXIMUM_TECHNICAL_REPS'] },
+          minimum: { type: 'null' },
+          maximum: { type: 'null' },
+        },
+      };
+      const properties = result.properties as Record<string, unknown>;
+      properties.prescription = {
+        ...prescriptionSchema,
+        properties: {
+          ...prescriptionSchema.properties,
+          execution: {
+            anyOf:
+              strategy &&
+              ((strategy.experience.status !== 'NOT_SET' &&
+                strategy.experience.value === 'BEGINNER') ||
+                strategy.intensityPolicy.qualitativeLevel === 'LIGHT')
+                ? [dose]
+                : [dose, technical],
+          },
+        },
+      };
+    }
+    return result;
   }
   function nested(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(nested);

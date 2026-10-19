@@ -18,6 +18,10 @@ import {
   RecognizedProfileValue,
 } from './profile-acquisition.contract';
 import { CoachProfileFieldRegistryService } from './coach-profile-field-registry.service';
+import {
+  isExplicitFoodAbsence,
+  isSemanticFoodTerm,
+} from '../food-preference-policy';
 
 @Injectable()
 export class ProfileAnswerRecognizerService {
@@ -52,7 +56,16 @@ export class ProfileAnswerRecognizerService {
       return this.result(specification, 'UNKNOWN', 'USER_DOES_NOT_KNOW');
     }
 
-    if (this.isIndependentCommand(answer))
+    if (
+      this.isIndependentCommand(answer) &&
+      !(
+        normalized === 'treino em casa' &&
+        (specification.field ===
+          CoachProfileAcquisitionField.TRAINING_ENVIRONMENT ||
+          specification.field ===
+            CoachProfileAcquisitionField.TRAINING_MODALITY)
+      )
+    )
       return this.result(specification, 'UNRELATED', 'NOT_APPLICABLE');
     if (this.ambiguous(normalized))
       return this.result(specification, 'UNKNOWN', 'AMBIGUOUS_ANSWER');
@@ -367,8 +380,18 @@ export class ProfileAnswerRecognizerService {
       case CoachProfileAcquisitionField.MEDICAL_CONDITIONS:
         return this.sensitiveList(field, original);
       case CoachProfileAcquisitionField.DECLARED_FOOD_PREFERENCES:
-      case CoachProfileAcquisitionField.DECLARED_FOOD_REJECTIONS:
-        return this.textList(original);
+      case CoachProfileAcquisitionField.DECLARED_FOOD_REJECTIONS: {
+        if (isExplicitFoodAbsence(original)) return Object.freeze([]);
+        const foods = this.textList(
+          original.replace(
+            field === CoachProfileAcquisitionField.DECLARED_FOOD_REJECTIONS
+              ? /^(?:n[aã]o gosto de|prefiro evitar|evito)\s+/iu
+              : /^(?:gosto de|prefiro)\s+/iu,
+            '',
+          ),
+        );
+        return foods?.every(isSemanticFoodTerm) ? foods : undefined;
+      }
       case CoachProfileAcquisitionField.FOOD_BUDGET_LEVEL:
         return this.first(normalized, [
           ['LOW', /baixo|econom|barat/],

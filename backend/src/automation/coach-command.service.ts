@@ -478,6 +478,88 @@ export class CoachCommandService {
     );
   }
 
+  async processWorkoutFailureFollowUp(input: {
+    userId: string;
+    messageId: string;
+  }): Promise<boolean> {
+    if (!this.profileAcquisitionRollout) return false;
+    const message = await this.prisma.message.findFirst({
+      where: {
+        id: input.messageId,
+        conversation: {
+          userId: input.userId,
+          user: { onboardingCompleted: true },
+        },
+        direction: 'INBOUND',
+        type: 'TEXT',
+      },
+      select: {
+        id: true,
+        conversationId: true,
+        content: true,
+        timestamp: true,
+        replyToExternalMessageId: true,
+      },
+    });
+    if (!message) return false;
+    const receipt = await this.prisma.coachMessage.findUnique({
+      where: { idempotencyKey: this.idempotencyKey(input.userId, message.id) },
+    });
+    if (
+      receipt &&
+      (receipt.userId !== input.userId ||
+        !this.isRecord(receipt.context) ||
+        receipt.context.workoutFailureFollowUp !== true)
+    )
+      return false;
+    const content =
+      receipt?.content ??
+      (await this.profileAcquisitionRollout.captureFailedWorkoutFrequency({
+        ...input,
+        conversationId: message.conversationId,
+        text: message.content,
+        receivedAt: message.timestamp,
+        replyToExternalMessageId: message.replyToExternalMessageId,
+      }));
+    if (!content) return false;
+    await this.prisma.$transaction(async (transaction) => {
+      const response = await transaction.coachMessage.upsert({
+        where: {
+          idempotencyKey: this.idempotencyKey(input.userId, message.id),
+        },
+        update: {},
+        create: {
+          userId: input.userId,
+          type: CoachMessageType.FOLLOW_UP,
+          idempotencyKey: this.idempotencyKey(input.userId, message.id),
+          content,
+          context: {
+            source: 'WHATSAPP_COMMAND',
+            intent: 'WORKOUT',
+            messageId: message.id,
+            workoutFailureFollowUp: true,
+          },
+          generatedAt: new Date(),
+          scheduledFor: message.timestamp,
+        },
+      });
+      await this.scheduleResponse(
+        {
+          userId: input.userId,
+          conversationId: message.conversationId,
+          messageId: message.id,
+          coachMessageId: response.id,
+          content: response.content,
+          scheduledFor: this.scheduledFor(message.timestamp, message.id),
+          intent: 'WORKOUT',
+          selectionContext: {},
+        },
+        transaction,
+      );
+    });
+    return true;
+  }
+
   async processTextMessage(
     input: ProcessCoachCommandInput,
   ): Promise<ProcessCoachCommandResult> {
@@ -1353,6 +1435,16 @@ export class CoachCommandService {
     );
     const groups = ordered ? [messages] : messages.map((message) => [message]);
     for (const group of groups) {
+      const published = await transaction.outboxEvent.findUnique({
+        where: {
+          eventType_aggregateType_aggregateId: {
+            eventType: INTERNAL_EVENT.AUTOMATION_TRIGGERED,
+            aggregateType: 'SCHEDULED_MESSAGE',
+            aggregateId: group[0].id,
+          },
+        },
+        select: { id: true },
+      });
       await this.eventBus.publish(
         {
           eventType: INTERNAL_EVENT.AUTOMATION_TRIGGERED,
@@ -1369,7 +1461,9 @@ export class CoachCommandService {
             sourceMessageId: input.messageId,
             intent: input.intent,
           },
-          availableAt: group[0].scheduledFor,
+          // availableAt is mutable retry state once published. A replay must
+          // preserve it; EventBus still checks the complete immutable payload.
+          ...(published ? {} : { availableAt: group[0].scheduledFor }),
         },
         transaction,
       );

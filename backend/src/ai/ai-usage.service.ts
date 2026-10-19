@@ -85,6 +85,7 @@ export class AIUsageService {
       input.jobType,
       promptDelta,
       completionDelta,
+      input.model,
     );
     const updated = await transaction.aIUsage.updateMany({
       where: {
@@ -120,6 +121,7 @@ export class AIUsageService {
     jobType: AIJobType,
     promptTokens: number,
     completionTokens: number,
+    model?: string,
   ): Prisma.Decimal {
     this.validateTokens(promptTokens, completionTokens, undefined);
     const capability =
@@ -128,12 +130,33 @@ export class AIUsageService {
         : jobType === AIJobType.AUDIO
           ? 'AUDIO'
           : 'TEXT';
+    const workout =
+      capability === 'TEXT' &&
+      ['gpt-5.4', 'gpt-5.4-2026-03-05'].includes(model ?? '') &&
+      this.configService.get<string>('OPENAI_WORKOUT_MODEL') === 'gpt-5.4';
     const inputRate = this.getRate(
-      `OPENAI_${capability}_INPUT_COST_PER_1M_USD`,
+      `OPENAI_${workout ? 'WORKOUT' : capability}_INPUT_COST_PER_1M_USD`,
     );
     const outputRate = this.getRate(
-      `OPENAI_${capability}_OUTPUT_COST_PER_1M_USD`,
+      `OPENAI_${workout ? 'WORKOUT' : capability}_OUTPUT_COST_PER_1M_USD`,
     );
+    if (
+      this.configService.get<string>('OPENAI_LOCAL_CANARY_MODE') === 'ENFORCED'
+    ) {
+      if (
+        capability !== 'TEXT' ||
+        !(
+          workout
+            ? ['gpt-5.4', 'gpt-5.4-2026-03-05']
+            : ['gpt-5.4-mini', 'gpt-5.4-mini-2026-03-17']
+        ).includes(model ?? '') ||
+        !inputRate.equals(workout ? '2.50' : '0.75') ||
+        !outputRate.equals(workout ? '15.00' : '4.50')
+      )
+        throw new ServiceUnavailableException(
+          'Canary usage model/pricing mismatch',
+        );
+    }
 
     return new Prisma.Decimal(promptTokens)
       .mul(inputRate)
@@ -161,6 +184,7 @@ export class AIUsageService {
       input.jobType,
       input.promptTokens,
       input.completionTokens,
+      model,
     );
     const usage = await client.aIUsage.create({
       data: {

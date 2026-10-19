@@ -604,7 +604,14 @@ export class CoachAdaptiveProfileCollectorService {
       contextualValue,
       canonicalEquipmentBaseline:
         definition.field === PROFILE_ACQUISITION_FIELD.TRAINING_EQUIPMENT &&
-        datum.status === 'UNKNOWN' &&
+        (datum.status === 'UNKNOWN' ||
+          (input.snapshot.training.availableEquipment.status === 'INFERRED' &&
+            input.snapshot.training.environment.status === 'KNOWN' &&
+            input.snapshot.training.environment.value === 'HOME' &&
+            isWorkoutEquipmentBaseline(
+              'HOME',
+              input.snapshot.training.availableEquipment.value,
+            ))) &&
         !(
           input.snapshot.training.environment.status === 'KNOWN' &&
           input.snapshot.training.environment.value === 'LIMITED_GYM'

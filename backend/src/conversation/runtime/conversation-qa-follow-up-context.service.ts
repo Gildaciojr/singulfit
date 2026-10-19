@@ -20,6 +20,9 @@ import {
   WORKOUT_PLANNING_V2_PROMPT_V9,
   WORKOUT_PLANNING_V2_PROMPT_V10,
   WORKOUT_PLANNING_V2_PROMPT_V11,
+  WORKOUT_PLANNING_V2_PROMPT_V12,
+  WORKOUT_PLANNING_V2_PROMPT_V13,
+  WORKOUT_PLANNING_V2_PROMPT_V14,
 } from '../../workout/v2/workout-planning-v2.prompt.definition';
 import type { ConversationAnswerCandidate } from './conversation-qa.contract';
 import {
@@ -244,6 +247,9 @@ export class ConversationQAFollowUpContextService {
             name: {
               in: [
                 WORKOUT_PLANNING_V2_PROMPT.name,
+                WORKOUT_PLANNING_V2_PROMPT_V12.name,
+                WORKOUT_PLANNING_V2_PROMPT_V13.name,
+                WORKOUT_PLANNING_V2_PROMPT_V14.name,
                 WORKOUT_PLANNING_V2_PROMPT_V11.name,
                 WORKOUT_PLANNING_V2_PROMPT_V10.name,
                 WORKOUT_PLANNING_V2_PROMPT_V9.name,

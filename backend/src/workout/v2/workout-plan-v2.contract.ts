@@ -237,6 +237,8 @@ export interface WorkoutPlanValidationIssue {
     | 'BLOCK_DURATION_INCOHERENT'
     | 'WEEKLY_RECOVERY_OVERLAP'
     | 'CONSECUTIVE_STRENGTH_DAYS'
+    | 'GYM_PRIMARY_WORK_MISSING'
+    | 'GYM_PREPARATION_DOMINATES'
     | 'EMPTY_BLOCK'
     | 'REQUIRED_BLOCK_MISSING'
     | 'DUPLICATE_KEY'
@@ -261,6 +263,13 @@ export interface WorkoutPlanValidationIssue {
     | 'SUBSTITUTION_FUNCTION_MISMATCH';
   readonly severity: 'ERROR' | 'WARNING';
   readonly path: string;
+  readonly category?:
+    | 'STRUCTURAL'
+    | 'PRESCRIPTION'
+    | 'SAFETY'
+    | 'EVIDENCE'
+    | 'QUALITY';
+  readonly reason?: string;
 }
 
 export interface WorkoutPlanValidationResult {

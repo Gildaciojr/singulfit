@@ -1,0 +1,615 @@
+import {
+  compileWorkoutWeeklyProgram,
+  classifyWeeklyFailure,
+  weeklyProgramRepairAllowed,
+} from './workout-weekly-program.compiler';
+import {
+  buildWorkoutWeeklyBlueprint,
+  withWeeklyDurationProposal,
+  workoutWeeklyProgramSchema,
+  resolveWeeklyProgramSchema,
+  type WorkoutWeeklyProgram,
+} from './workout-weekly-program.contract';
+import { weeklyProgramFixture } from './workout-weekly-program.fixtures';
+import { V14_SCENARIOS } from './workout-v14.fixtures';
+import { WorkoutDraftCompilationError } from './workout-v14.compiler';
+import { WorkoutPlanV2Validator } from './workout-plan-v2.validator';
+import { WorkoutPlanV2Parser } from './workout-plan-v2.parser';
+import { WorkoutPlanV2Formatter } from './workout-plan-v2.formatter';
+import { draftSchemaIssue } from './workout-v14.schema';
+import type { WorkoutPlanValidationIssue } from './workout-plan-v2.contract';
+
+function compile(
+  program: WorkoutWeeklyProgram,
+  scenario: (typeof V14_SCENARIOS)[number] = 'HOME',
+) {
+  const f = weeklyProgramFixture(scenario);
+  const candidate = compileWorkoutWeeklyProgram(
+    JSON.stringify(program),
+    f.context,
+    f.strategy,
+    f.blueprint,
+  );
+  const validation = new WorkoutPlanV2Validator().validate(
+    candidate,
+    f.context,
+    f.strategy,
+    true,
+    true,
+    true,
+    true,
+    true,
+    15,
+  );
+  if (validation.status === 'INVALID')
+    throw new WorkoutDraftCompilationError(validation.issues);
+  return candidate;
+}
+describe('Backend-owned weekly slots V15, no provider', () => {
+  it('proposes an adjustable beginner HOME duration without changing known facts or the source profile', () => {
+    const f = weeklyProgramFixture('HOME');
+    const missing = {
+      ...f.context,
+      training: {
+        ...f.context.training,
+        sessionDurationMinutes: { status: 'NOT_SET' as const },
+      },
+    };
+    const result = withWeeklyDurationProposal(missing);
+    expect(result.training.sessionDurationMinutes).toEqual({
+      status: 'INFERRED',
+      value: 20,
+    });
+    expect(result.resolvedFacts?.sessionDurationMinutes).toMatchObject({
+      value: 20,
+      status: 'INFERRED',
+      source: 'SAFE_INFERENCE',
+    });
+    expect(missing.training.sessionDurationMinutes).toEqual({
+      status: 'NOT_SET',
+    });
+    expect(withWeeklyDurationProposal(f.context)).toBe(f.context);
+    expect(
+      withWeeklyDurationProposal({ ...missing, safetySignals: ['ACUTE_PAIN'] }),
+    ).toHaveProperty('training.sessionDurationMinutes.status', 'NOT_SET');
+    expect(
+      withWeeklyDurationProposal({
+        ...missing,
+        training: { ...missing.training, experience: { status: 'NOT_SET' } },
+      }),
+    ).toHaveProperty('training.sessionDurationMinutes.status', 'NOT_SET');
+  });
+  it.each(V14_SCENARIOS)(
+    '%s independently authored program compiles through full validation and public representation',
+    (scenario) => {
+      const f = weeklyProgramFixture(scenario),
+        before = JSON.stringify(f);
+      const schema = workoutWeeklyProgramSchema(
+        f.blueprint,
+        f.context,
+        f.strategy,
+      );
+      expect(
+        draftSchemaIssue(f.program, resolveWeeklyProgramSchema(schema)),
+      ).toBeNull();
+      const result = compile(f.program, scenario);
+      const validation = new WorkoutPlanV2Validator().validate(
+        result,
+        f.context,
+        f.strategy,
+        true,
+        true,
+        true,
+        true,
+        true,
+        15,
+      );
+      expect(validation.issues.filter((i) => i.severity === 'ERROR')).toEqual(
+        [],
+      );
+      expect(result.sessions).toHaveLength(3);
+      expect(result.sessions.map((s) => s.weekday)).toEqual(
+        f.blueprint.slots.map((s) => s.weekday),
+      );
+      expect(
+        result.sessions.every(
+          (s, i) =>
+            s.estimatedDurationMinutes * 60 <=
+            f.blueprint.slots[i].maximumSeconds,
+        ),
+      ).toBe(true);
+      expect(new WorkoutPlanV2Parser().parse(JSON.stringify(result))).toEqual(
+        result,
+      );
+      expect(JSON.stringify(f)).toBe(before);
+    },
+  );
+  it.each(V14_SCENARIOS)(
+    '%s renders phases in execution order even when the durable blueprint keys are sorted',
+    (scenario) => {
+      const f = weeklyProgramFixture(scenario);
+      const canonicalBlueprint = {
+        ...f.blueprint,
+        slots: f.blueprint.slots.map((slot) => ({
+          ...slot,
+          phases: Object.fromEntries(
+            Object.entries(slot.phases).reverse(),
+          ) as typeof slot.phases,
+        })),
+      };
+      const candidate = compileWorkoutWeeklyProgram(
+        JSON.stringify(f.program),
+        f.context,
+        f.strategy,
+        canonicalBlueprint,
+      );
+      for (const session of candidate.sessions) {
+        expect(session.blocks).toHaveLength(3);
+        expect(session.blocks[0].type).toBe('WARM_UP');
+        expect(session.blocks[2].type).toBe('COOLDOWN');
+        expect(session.blocks[1].type).not.toBe('WARM_UP');
+        expect(session.blocks[1].type).not.toBe('COOLDOWN');
+        const projection = new WorkoutPlanV2Formatter().formatSession(session);
+        const warmup = projection.indexOf('🔥 *Aquecimento*');
+        const cooldown = projection.indexOf('🧘 *Finalização*');
+        expect(warmup).toBeGreaterThanOrEqual(0);
+        expect(cooldown).toBeGreaterThan(warmup);
+      }
+    },
+  );
+  it.each(V14_SCENARIOS)(
+    '%s schema pins exactly the authorized keys and closes every provider object',
+    (scenario) => {
+      const f = weeklyProgramFixture(scenario),
+        schema = workoutWeeklyProgramSchema(f.blueprint, f.context, f.strategy);
+      const visit = (value: unknown): void => {
+        if (Array.isArray(value)) return value.forEach(visit);
+        if (!value || typeof value !== 'object') return;
+        const node = value as Record<string, unknown>;
+        if (node.type === 'object') {
+          expect(node.additionalProperties).toBe(false);
+          expect([...(node.required as string[])].sort()).toEqual(
+            Object.keys(node.properties as object).sort(),
+          );
+        }
+        Object.values(node).forEach(visit);
+      };
+      visit(schema.schema);
+      const missing = { ...f.program, slots: { ...f.program.slots } };
+      delete missing.slots.session_2;
+      expect(() => compile(missing, scenario)).toThrow(
+        WorkoutDraftCompilationError,
+      );
+      const extra = {
+        ...f.program,
+        slots: { ...f.program.slots, session_4: f.program.slots.session_1 },
+      };
+      expect(() => compile(extra, scenario)).toThrow(
+        WorkoutDraftCompilationError,
+      );
+      expect(() =>
+        compile(
+          { ...f.program, modality: 'GYM_STRENGTH' } as WorkoutWeeklyProgram,
+          scenario,
+        ),
+      ).toThrow();
+    },
+  );
+  it('cannot redefine calendar or duration and cannot inflate a phase beyond its fact-bound budget', () => {
+    const f = weeklyProgramFixture('WALKING');
+    const slot = f.program.slots.session_1;
+    expect(() =>
+      compile(
+        {
+          ...f.program,
+          slots: {
+            ...f.program.slots,
+            session_1: { ...slot, main: { ...slot.main, budgetSeconds: 3480 } },
+          },
+        },
+        'WALKING',
+      ),
+    ).toThrow();
+    const changed = {
+      ...f.blueprint,
+      slots: f.blueprint.slots.map((s) => ({ ...s, maximumSeconds: 9000 })),
+    };
+    expect(() =>
+      compileWorkoutWeeklyProgram(
+        JSON.stringify(f.program),
+        f.context,
+        f.strategy,
+        changed,
+      ),
+    ).toThrow();
+  });
+  it('rejects contradictory lateral dosing instead of silently doubling repetitions', () => {
+    const f = weeklyProgramFixture('GYM_BEGINNER'),
+      slot = f.program.slots.session_1;
+    const activities = slot.main.activities.map((a, i) =>
+      i === 2 && a.kind === 'RESISTANCE'
+        ? {
+            ...a,
+            name: 'Remada unilateral',
+            dose: { ...a.dose, laterality: 'BILATERAL' as const },
+          }
+        : a,
+    );
+    expect(() =>
+      compile(
+        {
+          ...f.program,
+          slots: {
+            ...f.program.slots,
+            session_1: { ...slot, main: { ...slot.main, activities } },
+          },
+        },
+        'GYM_BEGINNER',
+      ),
+    ).toThrow(WorkoutDraftCompilationError);
+  });
+  it('rejects redundant resistance work, excessive volume and hidden exact loads', () => {
+    const f = weeklyProgramFixture('GYM_BEGINNER'),
+      slot = f.program.slots.session_1;
+    for (const activities of [
+      [...slot.main.activities, slot.main.activities[0]],
+      slot.main.activities.map((a) =>
+        a.kind === 'RESISTANCE' ? { ...a, sets: 8 } : a,
+      ),
+      slot.main.activities.map((a) => ({
+        ...a,
+        instruction: 'Use exatamente 50 kg hoje.',
+      })),
+    ])
+      expect(() =>
+        compile(
+          {
+            ...f.program,
+            slots: {
+              ...f.program.slots,
+              session_1: { ...slot, main: { ...slot.main, activities } },
+            },
+          },
+          'GYM_BEGINNER',
+        ),
+      ).toThrow();
+  });
+  it('rejects unconfirmed HOME supports and load evidence even when JSON is valid', () => {
+    const f = weeklyProgramFixture('HOME'),
+      slot = f.program.slots.session_1;
+    for (const activities of [
+      slot.main.activities.map((a) => ({
+        ...a,
+        instruction: 'Faça a flexão apoiando na parede.',
+      })),
+      slot.main.activities.map((a) => ({
+        ...a,
+        equipment: ['BENCH' as const],
+      })),
+    ])
+      expect(() =>
+        compile({
+          ...f.program,
+          slots: {
+            ...f.program.slots,
+            session_1: { ...slot, main: { ...slot.main, activities } },
+          },
+        }),
+      ).toThrow();
+  });
+  it('requires executable CrossFit clocks, not a conditioning label on a generic list', () => {
+    const f = weeklyProgramFixture('CROSSFIT'),
+      slot = f.program.slots.session_1;
+    expect(() =>
+      compile(
+        {
+          ...f.program,
+          slots: {
+            ...f.program.slots,
+            session_1: {
+              ...slot,
+              main: { ...slot.main, clock: { format: 'SEQUENTIAL' } },
+            },
+          },
+        },
+        'CROSSFIT',
+      ),
+    ).toThrow();
+  });
+  it('admits conservative time-only intervals and rejects unproven continuous runs or hidden pace', () => {
+    const f = weeklyProgramFixture('RUNNING'),
+      slot = f.program.slots.session_1;
+    expect(() => compile(f.program, 'RUNNING')).not.toThrow();
+    for (const activities of [
+      slot.main.activities.map((a) =>
+        a.kind === 'ENDURANCE' && a.mode === 'RUN' ? { ...a, seconds: 900 } : a,
+      ),
+      slot.main.activities.map((a) =>
+        a.kind === 'ENDURANCE' && a.mode === 'RUN'
+          ? { ...a, distanceKm: 2.2 }
+          : a,
+      ),
+      slot.main.activities.map((a) => ({
+        ...a,
+        instruction: 'Mantenha pace de 5 min/km.',
+      })),
+    ])
+      expect(() =>
+        compile(
+          {
+            ...f.program,
+            slots: {
+              ...f.program.slots,
+              session_1: { ...slot, main: { ...slot.main, activities } },
+            },
+          },
+          'RUNNING',
+        ),
+      ).toThrow();
+  });
+  it('admits deliberate repeated beginner practice but never fills missing slots or claims automatic variation', () => {
+    const f = weeklyProgramFixture('HOME');
+    expect(() => compile(f.program)).not.toThrow();
+    expect(() => compile({ ...f.program, weeklyDesign: 'VARIED' })).toThrow();
+  });
+  it('does not invent weekdays when the profile contains no confirmed calendar', () => {
+    const f = weeklyProgramFixture('HOME');
+    const context = {
+      ...f.context,
+      training: {
+        ...f.context.training,
+        scheduledTrainingDays: undefined,
+        availableTrainingDays: { status: 'NOT_SET' as const },
+      },
+    };
+    const blueprint = buildWorkoutWeeklyBlueprint(context, f.strategy);
+    expect(blueprint.slots.every((s) => s.weekday === null)).toBe(true);
+    const result = compileWorkoutWeeklyProgram(
+      JSON.stringify(f.program),
+      context,
+      f.strategy,
+      blueprint,
+    );
+    expect(result.sessions.every((s) => s.weekday === undefined)).toBe(true);
+  });
+  it('accepts serialized/reordered frozen blueprint on durable recovery, never a changed context', () => {
+    const f = weeklyProgramFixture('HOME');
+    const reordered = Object.fromEntries(
+      Object.entries(
+        JSON.parse(JSON.stringify(f.blueprint)) as typeof f.blueprint,
+      ).reverse(),
+    ) as unknown as typeof f.blueprint;
+    expect(() =>
+      compileWorkoutWeeklyProgram(
+        JSON.stringify(f.program),
+        f.context,
+        f.strategy,
+        reordered,
+      ),
+    ).not.toThrow();
+  });
+  it('classifies bounded repair without accepting unsafe or evidence-dependent candidates', () => {
+    const i = (
+      category: WorkoutPlanValidationIssue['category'],
+      reason: string,
+      code: WorkoutPlanValidationIssue['code'] = 'INVALID_PARAMETER',
+    ): WorkoutPlanValidationIssue => ({
+      severity: 'ERROR',
+      path: '$',
+      category,
+      reason,
+      code,
+    });
+    expect(classifyWeeklyFailure(i('STRUCTURAL', 'OBJECT_REQUIRED'))).toBe(
+      'STRUCTURE',
+    );
+    expect(
+      weeklyProgramRepairAllowed([
+        i('PRESCRIPTION', 'TEXT_DOSE_LATERALITY_CONTRADICTION'),
+      ]),
+    ).toBe(true);
+    expect(
+      weeklyProgramRepairAllowed([
+        i(
+          'EVIDENCE',
+          'UNCONFIRMED_HOME_SUPPORT',
+          'UNAUTHORIZED_EQUIPMENT_REFERENCE',
+        ),
+      ]),
+    ).toBe(true);
+    expect(
+      weeklyProgramRepairAllowed([
+        i('EVIDENCE', 'ONE_RM_REFERENCE_REQUIRED', 'UNAUTHORIZED_EXACT_LOAD'),
+      ]),
+    ).toBe(false);
+    // The unsafe ORIGINAL is still rejected. Only a completely revalidated
+    // replacement can advance, and at most one repair is allowed by AIService.
+    expect(
+      weeklyProgramRepairAllowed([
+        i('SAFETY', 'SCOPED_INCREASE_EXCEEDS_CAP', 'AGGRESSIVE_PROGRESSION'),
+      ]),
+    ).toBe(true);
+    expect(
+      weeklyProgramRepairAllowed([
+        i('EVIDENCE', 'EQUIPMENT_NOT_CONFIRMED', 'EQUIPMENT_UNAVAILABLE'),
+      ]),
+    ).toBe(true);
+    expect(
+      weeklyProgramRepairAllowed([
+        i('SAFETY', 'PROGRESSION_NEGATIVE_RESULT', 'AGGRESSIVE_PROGRESSION'),
+      ]),
+    ).toBe(true);
+    expect(
+      weeklyProgramRepairAllowed([
+        i('SAFETY', 'PROGRESSION_BASE_OR_DIRECTION_INVALID', 'AGGRESSIVE_PROGRESSION'),
+      ]),
+    ).toBe(true);
+    expect(
+      weeklyProgramRepairAllowed([
+        i('SAFETY', 'BEGINNER_EFFORT_EXCEEDS_ENVELOPE', 'INTENSITY_EXCESSIVE'),
+      ]),
+    ).toBe(false);
+    expect(
+      weeklyProgramRepairAllowed([
+        i('EVIDENCE', 'EQUIPMENT_NOT_CONFIRMED', 'EQUIPMENT_UNAVAILABLE'),
+        i('EVIDENCE', 'ONE_RM_REFERENCE_REQUIRED', 'UNAUTHORIZED_EXACT_LOAD'),
+      ]),
+    ).toBe(false);
+    expect(
+      weeklyProgramRepairAllowed([
+        i('STRUCTURAL', 'DANGEROUS', 'TECHNICAL_MOVEMENT_UNSAFE'),
+      ]),
+    ).toBe(false);
+    expect(weeklyProgramRepairAllowed([i(undefined, 'UNKNOWN')])).toBe(false);
+  });
+  it('distinguishes a negative running instruction from an affirmative instruction in the same sentence', () => {
+    const f = weeklyProgramFixture('WALKING'),
+      slot = f.program.slots.session_1;
+    expect(() => compile(f.program, 'WALKING')).not.toThrow();
+    const activities = slot.main.activities.map((a) => ({
+      ...a,
+      instruction: 'Sem corrida, corra por dez minutos depois.',
+    }));
+    expect(() =>
+      compile(
+        {
+          ...f.program,
+          slots: {
+            ...f.program.slots,
+            session_1: { ...slot, main: { ...slot.main, activities } },
+          },
+        },
+        'WALKING',
+      ),
+    ).toThrow();
+  });
+  it('allows an imaginary box cue but still rejects a real support in the same proposal', () => {
+    const f = weeklyProgramFixture('HOME'),
+      slot = f.program.slots.session_1;
+    const replace = (instruction: string) => ({
+      ...f.program,
+      slots: {
+        ...f.program.slots,
+        session_1: {
+          ...slot,
+          main: {
+            ...slot.main,
+            activities: slot.main.activities.map((a, i) =>
+              i === 0 ? { ...a, instruction } : a,
+            ),
+          },
+        },
+      },
+    });
+    expect(() =>
+      compile(
+        replace(
+          'Agache para uma caixa imaginária, sem qualquer apoio externo.',
+        ),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      compile(replace('Agache para uma caixa imaginária e apoie na cadeira.')),
+    ).toThrow();
+  });
+  it('derives the conditional progression percentage from the actual exercise dose', () => {
+    const f = weeklyProgramFixture('HOME'),
+      slot = f.program.slots.session_1;
+    const activities = slot.main.activities.map((a, i) =>
+      i === 0
+        ? {
+            ...a,
+            progression: [
+              {
+                state: 'PROGRESS' as const,
+                metric: 'REPETITIONS' as const,
+                change: 1,
+                condition:
+                  'Somente após completar a semana sem dor, com técnica estável e recuperação adequada.',
+              },
+            ],
+          }
+        : a,
+    );
+    const result = compile({
+      ...f.program,
+      slots: {
+        ...f.program.slots,
+        session_1: { ...slot, main: { ...slot.main, activities } },
+      },
+    });
+    expect(result.progression).toHaveLength(1);
+    expect(result.progression[0].maximumChangePercent).toBe(6.25);
+    expect(result.progression[0].actionCode).toContain('base atual 16');
+  });
+  it('binds only an explicitly requested A/B/C split and rejects missing muscle coverage in a slot', () => {
+    const f = weeklyProgramFixture('GYM_SPLIT');
+    const request =
+      'Monte três sessões: A peito e tríceps; B costas e bíceps; C pernas.';
+    const blueprint = buildWorkoutWeeklyBlueprint(
+      f.context,
+      f.strategy,
+      request,
+    );
+    expect(blueprint.slots.map((s) => s.focus)).toEqual([
+      ['CHEST', 'TRICEPS'],
+      ['BACK', 'BICEPS'],
+      ['LEGS'],
+    ]);
+    expect(() =>
+      compileWorkoutWeeklyProgram(
+        JSON.stringify(f.program),
+        f.context,
+        f.strategy,
+        blueprint,
+        request,
+      ),
+    ).not.toThrow();
+    const swapped = {
+      ...f.program,
+      slots: { ...f.program.slots, session_1: f.program.slots.session_3 },
+    };
+    expect(() =>
+      compileWorkoutWeeklyProgram(
+        JSON.stringify(swapped),
+        f.context,
+        f.strategy,
+        blueprint,
+        request,
+      ),
+    ).toThrow();
+    expect(
+      buildWorkoutWeeklyBlueprint(
+        f.context,
+        f.strategy,
+        'Monte meu treino para hipertrofia.',
+      ).slots.every((s) => s.focus.length === 0),
+    ).toBe(true);
+  });
+  it('keeps schema references local and preserves strict validation through expansion', () => {
+    const f = weeklyProgramFixture('HOME'),
+      schema = workoutWeeklyProgramSchema(f.blueprint, f.context, f.strategy);
+    expect(JSON.stringify(schema.schema)).toContain('#/$defs/main');
+    const invalid = {
+      ...schema,
+      schema: {
+        ...schema.schema,
+        properties: { invalid: { $ref: 'https://invalid.example/schema' } },
+      },
+    };
+    expect(() => resolveWeeklyProgramSchema(invalid)).toThrow(
+      'WEEKLY_SCHEMA_REFERENCE_INVALID',
+    );
+    const slot = f.program.slots.session_1;
+    const missingDose = {
+      ...f.program,
+      slots: {
+        ...f.program.slots,
+        session_1: { ...slot, main: { ...slot.main, budgetSeconds: null } },
+      },
+    };
+    expect(
+      draftSchemaIssue(missingDose, resolveWeeklyProgramSchema(schema)),
+    ).not.toBeNull();
+  });
+});

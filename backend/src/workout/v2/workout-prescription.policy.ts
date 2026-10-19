@@ -139,11 +139,18 @@ export function workoutPrescriptionIssues(
   const prescription = activity.prescription;
   if (!prescription) return [];
   const issues: WorkoutPlanValidationIssue[] = [];
-  const invalid = (): void => {
+  let category: WorkoutPlanValidationIssue['category'] = 'PRESCRIPTION';
+  let field = 'execution';
+  const invalid = (
+    reason = 'PRESCRIPTION_CONFLICT',
+    issueCategory = category,
+  ): void => {
     issues.push({
       code: 'INVALID_PARAMETER',
       severity: 'ERROR',
-      path: `${activity.activityKey}.prescription`,
+      path: `${activity.activityKey}.prescription.${field}`,
+      category: issueCategory,
+      reason,
     });
   };
   const execution = prescription.execution;
@@ -158,8 +165,21 @@ export function workoutPrescriptionIssues(
           (execution.maximum ?? execution.minimum) !== dose.maximum ||
           execution.perSide !== dose.perSide ||
           execution.alternating !== dose.alternating
-        )
-          invalid();
+        ) {
+          const unitOnly =
+            execution.kind === 'COUNT' &&
+            dose.kind === 'SECONDS' &&
+            execution.minimum === dose.minimum &&
+            (execution.maximum ?? execution.minimum) === dose.maximum &&
+            execution.perSide === dose.perSide &&
+            execution.alternating === dose.alternating;
+          invalid(
+            unitOnly
+              ? 'EXECUTION_UNIT_REPRESENTATION'
+              : 'REDUNDANT_DOSE_CONFLICT',
+            unitOnly ? 'STRUCTURAL' : 'PRESCRIPTION',
+          );
+        }
       }
     }
     const maximum = execution.maximum ?? execution.minimum;
@@ -184,7 +204,22 @@ export function workoutPrescriptionIssues(
       (execution.kind === 'METERS' && activity.movementPattern !== 'CARRY')
     )
       invalid();
-    if (activity.kind !== 'STRENGTH' && activity.kind !== 'MOBILITY') invalid();
+    if (activity.kind !== 'STRENGTH' && activity.kind !== 'MOBILITY') {
+      const seconds =
+        activity.kind === 'TIMED'
+          ? activity.durationSeconds
+          : activity.durationMinutes * 60;
+      const redundant =
+        ['COUNT', 'SECONDS'].includes(execution.kind) &&
+        execution.minimum === seconds &&
+        maximum === seconds &&
+        !execution.perSide &&
+        !execution.alternating;
+      invalid(
+        redundant ? 'REDUNDANT_NATIVE_EXECUTION' : 'EXECUTION_KIND_CONFLICT',
+        redundant ? 'STRUCTURAL' : 'PRESCRIPTION',
+      );
+    }
     // Load/pace/HR/power never belong in a count field, even with typed execution.
     if (
       'repetitions' in activity &&
@@ -195,6 +230,8 @@ export function workoutPrescriptionIssues(
       invalid();
   }
   const effort = prescription.effort;
+  category = 'SAFETY';
+  field = 'effort';
   if (effort) {
     if (
       effort.kind === 'MAXIMUM_TECHNICAL_REPS' &&
@@ -228,6 +265,8 @@ export function workoutPrescriptionIssues(
     ...(prescription.load ? [prescription.load] : []),
     ...prescription.enduranceMetrics,
   ];
+  category = 'EVIDENCE';
+  field = 'metrics';
   const text = [activity.name, activity.instruction, ...activity.alerts]
     .join(' ')
     .normalize('NFD')
@@ -451,7 +490,7 @@ const normalize = (value: string): string =>
     .trim();
 export function normalizeWorkoutExecutionText(
   value: string | null,
-  context?: Pick<WorkoutActivityV2, 'movementPattern'>,
+  context?: Pick<WorkoutActivityV2, 'movementPattern' | 'prescription'>,
 ): string | null {
   if (!value) return null;
   const countedMovement =
@@ -473,19 +512,24 @@ export function normalizeWorkoutExecutionText(
     return `${countedMovement[1]}${countedMovement[2] ? `-${countedMovement[2]}` : ''} ${publicUnit}`;
   }
   const timed =
-    /^([1-9]\d*)(?:\s*[-–]\s*([1-9]\d*))?\s+(?:s|segundos?)(?:\s+(por lado))?$/u.exec(
+    /^(?:(alternad[oa])\s+por\s+)?([1-9]\d*)(?:\s*[-–a]\s*([1-9]\d*))?\s*(s|segundos?|min|minutos?)(?:\s+(por (?:lado|perna|braco)))?(?:\s+(alternando lados))?$/u.exec(
       normalize(value),
     );
   if (timed) {
-    const minimum = Number(timed[1]);
-    const maximum = timed[2] ? Number(timed[2]) : minimum;
+    const factor = timed[4].startsWith('min') ? 60 : 1;
+    // Preserve historical free-text projection: minutes need V12's explicit
+    // temporal representation, not an implicit reinterpretation of a count.
+    if (factor === 60 && context?.prescription?.execution?.kind !== 'SECONDS')
+      return null;
+    const minimum = Number(timed[2]) * factor;
+    const maximum = timed[3] ? Number(timed[3]) * factor : minimum;
     if (
       !Number.isSafeInteger(minimum) ||
       !Number.isSafeInteger(maximum) ||
       maximum < minimum
     )
       return null;
-    return `${timed[1]}${timed[2] ? `-${timed[2]}` : ''} s${timed[3] ? ` ${timed[3]}` : ''}`;
+    return `${minimum}${timed[3] ? `-${maximum}` : ''} s${timed[5] ? ` ${timed[5]}` : ''}${timed[1] || timed[6] ? ' alternando lados' : ''}`;
   }
   const match =
     /^(\d+(?:\s*[-–a]\s*\d+)?)(?:\s*(?:repeticoes|reps))?(?:\s*\(?((?:por|de cada|cada) (?:lado|perna|braco))\)?)?$/u.exec(

@@ -36,9 +36,13 @@ describe('Real API and worker module composition and bootstrap without external 
         get: (key: string, fallback?: unknown) =>
           key === 'WORKER_ROLE'
             ? role
-            : key === 'JWT_ACCESS_SECRET' || key === 'JWT_REFRESH_SECRET'
-              ? 'composition-test-secret'
-              : fallback,
+            : key === 'WORKOUT_V15_ROLLOUT_MODE'
+              ? 'ALLOWLIST'
+              : key === 'WORKOUT_V15_ALLOWED_USER_IDS'
+                ? 'composition-allowed'
+                : key === 'JWT_ACCESS_SECRET' || key === 'JWT_REFRESH_SECRET'
+                  ? 'composition-test-secret'
+                  : fallback,
       };
       const module = await Test.createTestingModule({
         imports: [role === 'API' ? AppModule : WorkersModule],
@@ -82,6 +86,9 @@ describe('Real API and worker module composition and bootstrap without external 
         expect(module.get(WorkoutPromptActivationService)).toBeInstanceOf(
           WorkoutPromptActivationService,
         );
+        const activation = module.get(WorkoutPromptActivationService);
+        expect(activation.isV15Authorized('composition-allowed')).toBe(true);
+        expect(activation.isV15Authorized('composition-other')).toBe(false);
         expect(module.get(WorkoutPlanningEngineV2Service)).toBeInstanceOf(
           WorkoutPlanningEngineV2Service,
         );

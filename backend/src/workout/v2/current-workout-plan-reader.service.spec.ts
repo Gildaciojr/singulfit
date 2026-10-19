@@ -8,6 +8,9 @@ import {
   WORKOUT_PLANNING_V2_PROMPT_V9,
   WORKOUT_PLANNING_V2_PROMPT_V10,
   WORKOUT_PLANNING_V2_PROMPT_V11,
+  WORKOUT_PLANNING_V2_PROMPT_V12,
+  WORKOUT_PLANNING_V2_PROMPT_V13,
+  WORKOUT_PLANNING_V2_PROMPT_V14,
 } from './workout-planning-v2.prompt.definition';
 
 function activity(key: string, name: string) {
@@ -125,8 +128,8 @@ function record(options?: {
       userId: options?.userId ?? 'user-id',
       type: 'WORKOUT',
       status: 'COMPLETED',
-      result: { acceptedOutput: options?.document ?? document() },
-      promptVersion: { name: WORKOUT_PLANNING_V2_PROMPT.name },
+      result: { acceptedOutput: options?.document ?? document() } as unknown,
+      promptVersion: { name: WORKOUT_PLANNING_V2_PROMPT.name as string },
     },
     user: {
       preferences: { timezone: options?.timezone ?? 'America/Sao_Paulo' },
@@ -136,7 +139,7 @@ function record(options?: {
       dayNumber: index + 1,
       weekday: options?.calendar === false ? null : weekdays[index],
       title: `Sessão ${index + 1}`,
-      exercises: [],
+      exercises: [] as ReturnType<typeof legacyExercise>[],
     })),
   };
 }
@@ -196,6 +199,9 @@ function legacyRecord(options?: {
 describe('CurrentWorkoutPlanReaderService', () => {
   it.each([
     WORKOUT_PLANNING_V2_PROMPT.name,
+    WORKOUT_PLANNING_V2_PROMPT_V12.name,
+    WORKOUT_PLANNING_V2_PROMPT_V13.name,
+    WORKOUT_PLANNING_V2_PROMPT_V14.name,
     WORKOUT_PLANNING_V2_PROMPT_V10.name,
     WORKOUT_PLANNING_V2_PROMPT_V11.name,
     WORKOUT_PLANNING_V2_PROMPT_V9.name,
@@ -440,6 +446,9 @@ describe('CurrentWorkoutPlanReaderService', () => {
               name: {
                 in: [
                   WORKOUT_PLANNING_V2_PROMPT.name,
+                  WORKOUT_PLANNING_V2_PROMPT_V12.name,
+                  WORKOUT_PLANNING_V2_PROMPT_V13.name,
+                  WORKOUT_PLANNING_V2_PROMPT_V14.name,
                   WORKOUT_PLANNING_V2_PROMPT_V11.name,
                   WORKOUT_PLANNING_V2_PROMPT_V10.name,
                   WORKOUT_PLANNING_V2_PROMPT_V9.name,

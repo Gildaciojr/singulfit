@@ -154,8 +154,10 @@ describe('ActivationOnboardingService', () => {
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       nutritionProfile: {
+        findUnique: jest.fn().mockResolvedValue(null),
         upsert: jest.fn().mockResolvedValue({ id: 'nutrition-profile-id' }),
       },
+      coachProfileFieldValue: { findMany: jest.fn().mockResolvedValue([]) },
       userPreferences: {
         upsert: jest.fn().mockResolvedValue({ id: 'preferences-id' }),
       },
@@ -357,15 +359,17 @@ describe('ActivationOnboardingService', () => {
   );
 
   it.each(['não', 'não.', 'nenhuma', 'não tenho'])(
-    'records explicit absence only after confirmation: %s',
+    'records a first explicit combined absence without redundant confirmation: %s',
     async (text) => {
       const setup = subject();
       await restrictionsStep(setup);
       await answer(setup, 'absence', text);
       expect(
         (await setup.service.get('user-id'))?.content.dietary,
-      ).toMatchObject({ status: 'CONFIRMATION_PENDING', allergies: [] });
-      await answer(setup, 'confirm', 'sim');
+      ).toMatchObject({ status: 'CONFIRMED', allergies: [] });
+      expect((await setup.service.get('user-id'))?.content.currentState).toBe(
+        'ASK_DESIRED_RESULT',
+      );
       expect(
         (await setup.service.get('user-id'))?.content.answers.restrictions,
       ).toEqual([]);
@@ -373,6 +377,33 @@ describe('ActivationOnboardingService', () => {
         (await setup.service.get('user-id'))?.content.dietary
           ?.allergiesExplicit,
       ).toBe(true);
+    },
+  );
+
+  it.each([
+    'camarão',
+    { description: 'camarão' },
+    { name: 'camarão' },
+    { value: 'camarão' },
+  ])(
+    'preserves a previous positive allergy in historical format %j when a combined negative conflicts',
+    async (allergy) => {
+      const setup = subject();
+      setup.transaction.nutritionProfile.findUnique.mockResolvedValue({
+        allergies: [allergy],
+      });
+      await restrictionsStep(setup);
+      await answer(setup, 'conflicting-negative', 'Não');
+      expect(
+        (await setup.service.get('user-id'))?.content.dietary,
+      ).toMatchObject({
+        status: 'CONFIRMATION_PENDING',
+        allergies: ['camarão'],
+      });
+      expect((await setup.service.get('user-id'))?.content.currentState).toBe(
+        'ASK_RESTRICTIONS',
+      );
+      expect(setup.transaction.nutritionProfile.upsert).not.toHaveBeenCalled();
     },
   );
 

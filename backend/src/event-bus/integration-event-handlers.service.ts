@@ -132,6 +132,12 @@ export class IntegrationEventHandlersService implements OnModuleInit {
     )
       return;
     if (
+      typeof this.coachCommandService.processWorkoutFailureFollowUp ===
+        'function' &&
+      (await this.coachCommandService.processWorkoutFailureFollowUp(input))
+    )
+      return;
+    if (
       typeof this.coachCommandService.processCanonicalContinuation ===
         'function' &&
       (await this.coachCommandService.processCanonicalContinuation(input))

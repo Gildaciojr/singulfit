@@ -54,7 +54,7 @@ import { WorkoutPlanningSafetyService } from './workout-planning-safety.service'
 import { WorkoutPlanningStrategyService } from './workout-planning-strategy.service';
 import type { WorkoutBlockType } from './workout-planning-strategy.contract';
 import {
-  WORKOUT_PLANNING_V2_PROMPT,
+  WORKOUT_PLANNING_V2_PROMPT_V12 as WORKOUT_PLANNING_V2_PROMPT,
   WORKOUT_PLANNING_V2_PROMPT_V9,
   WORKOUT_PLANNING_V2_PROMPT_V3,
   workoutSchemaForAuthorizedEquipment,
@@ -347,7 +347,7 @@ describe('Workout Planning Engine V2', () => {
     input: WorkoutRecognizedContext,
   ): GeneratedWorkoutPlanV2Candidate {
     const ctx = context(input);
-    const strategy = new WorkoutPlanningStrategyService().build(ctx);
+    const strategy = new WorkoutPlanningStrategyService().build(ctx, 13);
     const blocks: readonly WorkoutBlockType[] =
       strategy.modality === 'CROSSFIT'
         ? ['WARM_UP', 'TECHNIQUE', 'CONDITIONING', 'COOLDOWN']
@@ -1351,6 +1351,8 @@ describe('Workout Planning Engine V2', () => {
     expect(providerRequest.jsonSchema).toEqual(
       workoutSchemaForAuthorizedEquipment(
         generation.output.strategy.authorizedEquipment,
+        WORKOUT_PLANNING_V2_PROMPT,
+        generation.output.strategy,
       ),
     );
     const keyForVersion = (version: number) =>

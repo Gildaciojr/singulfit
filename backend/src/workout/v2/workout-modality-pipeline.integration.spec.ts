@@ -32,7 +32,7 @@ import {
 } from './workout-planning-engine-v2.service';
 import { WorkoutPromptActivationService } from './workout-prompt-activation.service';
 import {
-  WORKOUT_PLANNING_V2_PROMPT,
+  WORKOUT_PLANNING_V2_PROMPT_V12 as WORKOUT_PLANNING_V2_PROMPT,
   WORKOUT_PLANNING_V2_PROMPT_V7,
 } from './workout-planning-v2.prompt.definition';
 import { WorkoutPlanV2Formatter } from './workout-plan-v2.formatter';
@@ -587,6 +587,8 @@ describe('Understanding → builder → engine → parser/validator → formatte
         )?.[0];
         expect(entry).toBe(
           `Workout preflight: ${JSON.stringify({
+            requestId: null,
+            stage: 'PREFLIGHT',
             workoutPreflightKind: 'READY',
             workoutResolutionReason: 'EXPLICIT_REQUEST',
             workoutReadinessStatus: 'READY',

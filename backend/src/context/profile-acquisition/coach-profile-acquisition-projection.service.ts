@@ -11,6 +11,10 @@ import {
   CoachProfileDatum,
 } from '../coach-profile-snapshot.contract';
 import type { RecognizedProfileValue } from './profile-acquisition.contract';
+import {
+  isExplicitFoodAbsence,
+  isSemanticFoodTerm,
+} from '../food-preference-policy';
 
 export type CoachProfileAcquisitionProjection = Readonly<
   Partial<
@@ -113,9 +117,24 @@ export class CoachProfileAcquisitionProjectionService {
       Array.isArray(datum.value) &&
       datum.value.every((value) => typeof value === 'string')
     ) {
+      const foodList =
+        field === CoachProfileAcquisitionField.DECLARED_FOOD_PREFERENCES ||
+        field === CoachProfileAcquisitionField.DECLARED_FOOD_REJECTIONS;
+      if (
+        foodList &&
+        datum.value.some(
+          (value) =>
+            !isExplicitFoodAbsence(value) && !isSemanticFoodTerm(value),
+        )
+      )
+        return this.unavailable(undefined);
       return Object.freeze({
         ...datum,
-        value: Object.freeze([...datum.value]),
+        value: Object.freeze(
+          foodList
+            ? datum.value.filter((value) => !isExplicitFoodAbsence(value))
+            : [...datum.value],
+        ),
       });
     }
     return this.unavailable(datum);

@@ -10,6 +10,7 @@ import {
 } from '@prisma/client';
 import {
   ACTIVATION_ONBOARDING_PROFILE_SOURCE_KEY,
+  ACTIVATION_ONBOARDING_SOURCE_KEY,
   ACTIVATION_ONBOARDING_TARGET_SOURCE,
 } from '../activation/activation-onboarding.constants';
 import { PrismaService } from '../prisma/prisma.service';
@@ -313,9 +314,61 @@ export class CoachProfileSnapshotBuilder {
         'Dados do CoachProfileSnapshot pertencem a outro usuário',
       );
 
+    let activationContent = activationMemory?.content;
+    const activation = this.record(activationContent);
+    if (activation && !this.record(activation.dietaryDeclaration)) {
+      const historicalSession = await this.prisma.conversationMemory.findUnique(
+        {
+          where: {
+            userId_memoryType_sourceKey: {
+              userId,
+              memoryType: MemoryType.SHORT_TERM,
+              sourceKey: ACTIVATION_ONBOARDING_SOURCE_KEY,
+            },
+          },
+          select: { content: true, userId: true },
+        },
+      );
+      if (
+        historicalSession &&
+        historicalSession.userId !== undefined &&
+        historicalSession.userId !== userId
+      )
+        throw new NotFoundException(
+          'Sessão de onboarding pertence a outro usuário',
+        );
+      const session = this.record(historicalSession?.content);
+      const dietary = this.record(session?.dietary);
+      if (
+        session?.status === 'COMPLETED' &&
+        session.currentState === 'PROFILE_COMPLETED' &&
+        typeof session.completedAt === 'string' &&
+        session.completedAt === activation.completedAt &&
+        Date.parse(session.completedAt) <= referenceDate.getTime() &&
+        dietary?.status === 'CONFIRMED' &&
+        Array.isArray(dietary.specifiedCategories)
+      ) {
+        activationContent = {
+          ...activation,
+          dietaryDeclaration: {
+            confirmed: true,
+            specifiedCategories: dietary.specifiedCategories.filter(
+              (value): value is string =>
+                typeof value === 'string' &&
+                [
+                  'allergies',
+                  'intolerances',
+                  'avoidedFoods',
+                  'otherRestrictions',
+                ].includes(value),
+            ),
+          },
+        };
+      }
+    }
     return this.assemble(
       user,
-      activationMemory?.content,
+      activationContent,
       referenceDate,
       currentNutritionPlan,
     );
@@ -439,6 +492,27 @@ export class CoachProfileSnapshotBuilder {
         CoachProfileAcquisitionField.FOOD_INTOLERANCES,
       ),
       'INTOLERANCE',
+    );
+    const dietaryDeclaration = this.record(activation?.dietaryDeclaration);
+    const intoleranceDeclared =
+      dietaryDeclaration?.confirmed === true &&
+      Array.isArray(dietaryDeclaration.specifiedCategories) &&
+      dietaryDeclaration.specifiedCategories.includes('intolerances');
+    const foodIntolerances = this.mergeConstraintData(
+      this.constraintsDatum(
+        nutritionFoodRestrictions.filter(
+          (restriction) => restriction.type === 'INTOLERANCE',
+        ),
+        intoleranceDeclared,
+        intoleranceDeclared
+          ? [COACH_PROFILE_DATA_SOURCE.ACTIVATION_ONBOARDING]
+          : nutritionFoodRestrictions.some(
+                (restriction) => restriction.type === 'INTOLERANCE',
+              )
+            ? [COACH_PROFILE_DATA_SOURCE.NUTRITION_PROFILE]
+            : [],
+      ),
+      acquiredIntolerances,
     );
     const foodRestrictions = this.mergeConstraintData(
       profileFoodRestrictions,
@@ -564,7 +638,7 @@ export class CoachProfileSnapshotBuilder {
         acquired,
         CoachProfileAcquisitionField.EATING_PATTERN,
       ),
-      foodIntolerances: acquiredIntolerances,
+      foodIntolerances,
       declaredFoodPreferences: this.acquisitionProjection.textList(
         acquired,
         CoachProfileAcquisitionField.DECLARED_FOOD_PREFERENCES,

@@ -611,7 +611,9 @@ export class AIService {
           throw new ServiceUnavailableException(
             'Background operation deadline exceeded; generation blocked',
           );
-        const configuredModel = this.openAIGateway.getRequestedTextModel();
+        const configuredModel = this.openAIGateway.getRequestedTextModel(
+          request.jsonSchema?.name,
+        );
         const first = state.attempts[0];
         const requestedModel =
           index === 0

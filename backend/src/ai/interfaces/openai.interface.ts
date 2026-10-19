@@ -28,6 +28,9 @@ export interface OpenAIResponseResult {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** Provider usage details; output tokens already include reasoning tokens. */
+  reasoningTokens?: number;
+  cachedInputTokens?: number;
 }
 
 export interface OpenAIBackgroundResponse {

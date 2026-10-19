@@ -22,6 +22,9 @@ import {
   WORKOUT_PLANNING_V2_PROMPT_V9,
   WORKOUT_PLANNING_V2_PROMPT_V10,
   WORKOUT_PLANNING_V2_PROMPT_V11,
+  WORKOUT_PLANNING_V2_PROMPT_V12,
+  WORKOUT_PLANNING_V2_PROMPT_V13,
+  WORKOUT_PLANNING_V2_PROMPT_V14,
 } from './workout-planning-v2.prompt.definition';
 import { WorkoutPlanV2Formatter } from './workout-plan-v2.formatter';
 import { ConversationPublicAnswerBoundaryService } from '../../conversation/runtime/conversation-public-answer-boundary.service';
@@ -318,6 +321,9 @@ export class CurrentWorkoutPlanReaderService {
                 name: {
                   in: [
                     WORKOUT_PLANNING_V2_PROMPT.name,
+                    WORKOUT_PLANNING_V2_PROMPT_V12.name,
+                    WORKOUT_PLANNING_V2_PROMPT_V13.name,
+                    WORKOUT_PLANNING_V2_PROMPT_V14.name,
                     WORKOUT_PLANNING_V2_PROMPT_V11.name,
                     WORKOUT_PLANNING_V2_PROMPT_V10.name,
                     WORKOUT_PLANNING_V2_PROMPT_V9.name,
@@ -552,6 +558,9 @@ export class CurrentWorkoutPlanReaderService {
   ): boolean {
     return (
       promptName === WORKOUT_PLANNING_V2_PROMPT.name ||
+      promptName === WORKOUT_PLANNING_V2_PROMPT_V12.name ||
+      promptName === WORKOUT_PLANNING_V2_PROMPT_V13.name ||
+      promptName === WORKOUT_PLANNING_V2_PROMPT_V14.name ||
       promptName === WORKOUT_PLANNING_V2_PROMPT_V11.name ||
       promptName === WORKOUT_PLANNING_V2_PROMPT_V10.name ||
       promptName === WORKOUT_PLANNING_V2_PROMPT_V9.name ||
