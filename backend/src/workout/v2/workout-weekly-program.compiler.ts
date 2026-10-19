@@ -54,6 +54,19 @@ function natural(block: WeeklyProgramBlock): number {
     0,
   );
 }
+/** Conservative time of ONE circuit round: ~4 s per counted repetition,
+ * timed doses at their maximum, and the authored pause after every set. */
+function circuitRoundSeconds(block: WeeklyProgramBlock): number {
+  return block.activities.reduce((sum, a) => {
+    if (a.kind !== 'RESISTANCE') return sum + a.seconds;
+    const sides = a.dose.laterality === 'PER_SIDE' ? 2 : 1;
+    const work =
+      a.dose.unit === 'SECONDS'
+        ? a.dose.maximum * sides
+        : a.dose.maximum * 4 * sides;
+    return sum + a.sets * (work + a.restSeconds);
+  }, 0);
+}
 function clock(block: WeeklyProgramBlock): WorkoutClockV14 {
   const c = block.clock;
   if (c.format === 'SEQUENTIAL' || c.format === 'ROUNDS') {
@@ -170,6 +183,23 @@ export function compileWorkoutWeeklyProgram(
           'CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE',
           'SAFETY',
           'VOLUME_EXCESSIVE',
+        ),
+      );
+    // A one-round circuit that would fit twice in its own budget is a token
+    // session (a few minutes of work in a 20+ minute slot). Repairable.
+    if (
+      !blueprint.targeted &&
+      (blueprint.modality === 'GYM_STRENGTH' ||
+        blueprint.modality === 'HOME_WORKOUT') &&
+      main.clock.format === 'ROUNDS' &&
+      main.clock.rounds === 1 &&
+      2 * circuitRoundSeconds(main) <= main.budgetSeconds
+    )
+      errors.push(
+        issue(
+          `${slot.key}.main`,
+          'CIRCUIT_SINGLE_ROUND_UNDERFILLED',
+          'QUALITY',
         ),
       );
     fatiguing.push(
@@ -452,4 +482,4 @@ export function isWeeklyVolumeReduction(
   );
 }
 export const WEEKLY_VOLUME_REPAIR_GUIDANCE =
-  'Volume/budget: in ROUNDS, FOR_TIME and INTERVAL blocks, sets count per round (total sets = sets x rounds). Fix it with sets 1 per activity and 2-3 rounds; never collapse to a single round unless two rounds cannot fit the budget. The main block must still use most of its budgetSeconds (execution and rest included) without exceeding it, and total strength sets must stay within the reported limit. Never add equipment or intensity. Laterality must match the instruction text (alternating => ALTERNATING, each side => PER_SIDE).';
+  'Volume/budget: in ROUNDS, FOR_TIME and INTERVAL blocks, sets count per round (total sets = sets x rounds). Fix it with sets 1 per activity and 2-3 rounds; never collapse to a single round unless two rounds cannot fit the budget. A circuit reported as CIRCUIT_SINGLE_ROUND_UNDERFILLED is too light: use 2-3 rounds that still fit its budgetSeconds. The main block must still use most of its budgetSeconds (execution and rest included) without exceeding it, and total strength sets must stay within the reported limit. Never add equipment or intensity. Laterality must match the instruction text (alternating => ALTERNATING, each side => PER_SIDE).';

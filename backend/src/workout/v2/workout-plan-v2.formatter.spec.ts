@@ -250,11 +250,13 @@ describe('Workout human presentation', () => {
   it('preserves long sessions for subsequent semantic chunking', () => {
     const session = qualitySession(
       'long',
-      Array.from({ length: 20 }, (_, index) => ({
+      Array.from({ length: 30 }, (_, index) => ({
         ...strength(`activity-${index}`),
         // Legacy accepted plans have no compositional identity.
         publicIdentity: undefined,
-        instruction: 'Mantenha o movimento confortável. '.repeat(8),
+        // Distinct sentences: repeated ones are intentionally collapsed.
+        instruction:
+          'Mantenha o movimento confortável. Controle a respiração. Preserve a postura. Evite pressa. Use amplitude segura. Pare se sentir dor.',
       })),
     );
     const text = new WorkoutPlanV2Formatter().formatSession(session);
@@ -282,5 +284,25 @@ describe('Workout human presentation', () => {
     });
     expect(text).toMatch(/💡 [A-Z]/u);
     expect(text).not.toContain('💡 3 séries');
+  });
+  it('collapses a repeated sentence in warm-up cues', () => {
+    const session = qualitySession('cue', [
+      {
+        ...strength(),
+        kind: 'TIMED' as const,
+        name: 'Mobilidade geral',
+        durationSeconds: 90,
+        workSeconds: null,
+        recoverySeconds: null,
+        rounds: 1,
+        instruction:
+          'Mobilidade de quadril. Intensidade leve. Intensidade leve.',
+      },
+    ]);
+    const text = new WorkoutPlanV2Formatter().formatSession({
+      ...session,
+      blocks: [{ ...session.blocks[0], type: 'WARM_UP' }],
+    });
+    expect(text).not.toMatch(/Intensidade leve\. Intensidade leve/u);
   });
 });

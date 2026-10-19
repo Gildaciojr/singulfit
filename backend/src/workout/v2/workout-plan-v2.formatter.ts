@@ -337,7 +337,7 @@ export class WorkoutPlanV2Formatter {
       const cue = projected.instruction.trim();
       return [
         `• ${label}${dose ? ` — ${dose}` : ''}`,
-        ...(cue ? [`  _${this.capitalize(cue).replace(/_/gu, ' ')}_`] : []),
+        ...(cue ? [`  _${this.coachingCue(cue).replace(/_/gu, ' ')}_`] : []),
         ...(projected.alerts.length
           ? [`  ⚠️ ${projected.alerts.join('; ')}`]
           : []),
@@ -558,7 +558,15 @@ export class WorkoutPlanV2Formatter {
         '',
       )
       .trim();
-    return this.capitalize(withoutDose || text);
+    // Collapse a sentence repeated back-to-back ("Intensidade leve. Intensidade leve.").
+    const sentences = (withoutDose || text).split(/(?<=[.!?])\s+/u);
+    const unique = sentences.filter(
+      (sentence, index) =>
+        index === 0 ||
+        sentence.trim().toLowerCase() !==
+          sentences[index - 1].trim().toLowerCase(),
+    );
+    return this.capitalize(unique.join(' '));
   }
 
   private capitalize(text: string): string {

@@ -24,14 +24,18 @@ type Activity = {
   instruction?: string;
   dose?: { laterality: string };
 };
-type Block = { clock: { format: string }; activities: Activity[] };
+type Block = {
+  clock: { format: string; rounds?: number };
+  activities: Activity[];
+};
 type Program = { slots: Record<string, { main: Block }> };
 
 /** What a compliant repair looks like: one set per circuit round. */
-function reducedProgram(text: string): string {
+function reducedProgram(text: string, rounds?: number): string {
   const program = JSON.parse(text) as Program;
   for (const slot of Object.values(program.slots)) {
     if (slot.main.clock.format !== 'ROUNDS') continue;
+    if (rounds !== undefined) slot.main.clock.rounds = rounds;
     for (const a of slot.main.activities) {
       if (a.kind !== 'RESISTANCE') continue;
       a.sets = 1;
@@ -174,5 +178,20 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
       'VOLUME_EXCESSIVE',
     ])
       expect(weeklyProgramRepairAllowed([unsafe(code)] as never)).toBe(false);
+  });
+  it('repairs a token one-round circuit instead of delivering it (production 19/10 22:19)', async () => {
+    const underfilled = reducedProgram(original, 1);
+    const s = await subject([underfilled, reducedProgram(original, 3)]);
+    const result = await s.engine.generateCandidate(s.input);
+    expect(s.repairs).toHaveLength(1);
+    expect(s.repairs[0]).toContain('CIRCUIT_SINGLE_ROUND_UNDERFILLED');
+    expect(s.repairs[0]).toContain('use 2-3 rounds');
+    expect(result.output.sessions).toHaveLength(3);
+  });
+
+  it('accepts a full circuit without an extra provider call', async () => {
+    const s = await subject([reducedProgram(original, 3)]);
+    await s.engine.generateCandidate(s.input);
+    expect(s.repairs).toHaveLength(0);
   });
 });
