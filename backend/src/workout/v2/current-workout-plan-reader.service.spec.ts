@@ -821,14 +821,14 @@ describe('CurrentWorkoutPlanReaderService', () => {
       'O que treino amanhã?',
       new Date('2026-08-17T02:30:00.000Z'),
     );
-    expect(content).toContain('Sessão 1: Pernas');
+    expect(content).toContain('*Sessão 1* — Pernas');
   });
 
   it('resolves an explicit weekday and a rest day', async () => {
     const { service } = setup();
     await expect(
       service.present('user-id', 'Treino de quarta', new Date()),
-    ).resolves.toContain('Sessão 2: Peito');
+    ).resolves.toContain('*Sessão 2* — Peito');
     await expect(
       service.present('user-id', 'Treino de terça', new Date()),
     ).resolves.toContain('dia de descanso');
@@ -858,7 +858,7 @@ describe('CurrentWorkoutPlanReaderService', () => {
 
     await expect(
       service.present('user-id', 'Treino de quinta', new Date()),
-    ).resolves.toContain('Sessão 3: Costas');
+    ).resolves.toContain('*Sessão 3* — Costas');
     await expect(
       service.present('user-id', 'Treino de quarta', new Date()),
     ).resolves.toContain('dia de descanso');
@@ -868,15 +868,13 @@ describe('CurrentWorkoutPlanReaderService', () => {
     const { service } = setup();
     await expect(
       service.present('user-id', 'Me mostra o treino 3', new Date()),
-    ).resolves.toContain('Sessão 3: Costas');
+    ).resolves.toContain('*Sessão 3* — Costas');
     await expect(
       service.present('user-id', 'Me mostra o treino 3', new Date()),
-    ).resolves.toMatch(
-      /3 séries × 10 repetições[\s\S]*Descanso: 1 min[\s\S]*Equipamento:/u,
-    );
+    ).resolves.toMatch(/3 séries × 10 repetições · descanso 1 min · halteres/u);
     await expect(
       service.present('user-id', 'Qual meu treino de peito?', new Date()),
-    ).resolves.toContain('Sessão 2: Peito');
+    ).resolves.toContain('*Sessão 2* — Peito');
   });
 
   it('fails safe for temporal reads of a historical plan without calendar', async () => {
@@ -886,6 +884,6 @@ describe('CurrentWorkoutPlanReaderService', () => {
     ).resolves.toContain('não possui um calendário confirmado');
     await expect(
       service.present('user-id', 'Me mostra o treino 2', new Date()),
-    ).resolves.toContain('Sessão 2: Peito');
+    ).resolves.toContain('*Sessão 2* — Peito');
   });
 });

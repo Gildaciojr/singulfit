@@ -144,7 +144,7 @@ describe('Fail-closed Workout public projection', () => {
       const output = new WorkoutPlanV2Formatter().formatSession(value);
       expect(output).not.toContain('Circuito contínuo');
       expect(output).toContain('Mobilidade dinâmica geral');
-      expect(output).toContain('Tempo total: 2 min');
+      expect(output).toContain('— 2 min');
       expect(JSON.stringify(value)).toBe(before);
     },
   );
@@ -174,7 +174,7 @@ describe('Fail-closed Workout public projection', () => {
         ...session,
         blocks: [block],
       }),
-    ).toContain('· 4 min');
+    ).toContain('4 min');
   });
   it('retains continuous warm-up with multiple rounds', () => {
     const session = qualitySession('presentation', [strength()]);
@@ -194,7 +194,7 @@ describe('Fail-closed Workout public projection', () => {
         ...session,
         blocks: [block],
       }),
-    ).toContain('Circuito contínuo');
+    ).toContain('Contínuo · 2 voltas');
   });
   it.each([
     ['HYPERTROPHY', '💪 *Acessórios*'],
@@ -845,7 +845,7 @@ describe('Fail-closed Workout public projection', () => {
     });
     expect(easy).toMatch(/Corrida.*|conversacional/su);
     expect(interval).toContain('Intervalado');
-    expect(interval).toContain('moderada');
+    expect(interval).toContain('moderado');
     expect(interval).not.toBe(easy);
     const gym = formatter.formatSession({
       ...base,
@@ -1055,9 +1055,7 @@ describe('Fail-closed Workout public projection', () => {
       instruction: 'Mantenha ritmo confortável.',
     };
     const output = formatter.formatActivity(endurance);
-    expect(output).toContain('Tempo: 30 min');
-    expect(output).toContain('Distância: 5 km');
-    expect(output).toContain('ritmo conversacional');
+    expect(output).toContain('30 min · 5 km · ritmo de conversa');
     expect(
       formatter.formatActivity({
         ...strength(),

@@ -71,10 +71,10 @@ describe('CoachPlanningExecutionDispatcherService', () => {
         },
       },
     });
-    expect(result.content).toContain('*Sexta —');
-    expect(result.content).toContain('*Domingo —');
-    expect(result.content).toContain('*Sessão 3 —');
-    expect(result.content).not.toContain('*Segunda —');
+    expect(result.content).toContain('📅 *Sexta*');
+    expect(result.content).toContain('📅 *Domingo*');
+    expect(result.content).toContain('📅 *Sessão 3*');
+    expect(result.content).not.toContain('📅 *Segunda*');
     expect(subject.workoutV2Formatter.format.mock.calls[0][1].weekdays).toEqual(
       ['FRIDAY', 'SUNDAY', null, 'SATURDAY', 'THURSDAY'],
     );

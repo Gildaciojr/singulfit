@@ -294,7 +294,12 @@ export class ConversationQAFollowUpContextService {
                   'Treino programado',
                   session.sequence,
                 ),
-              ),
+              ) ||
+              // The current presentation omits generic, non-public labels
+              // instead of printing a placeholder heading.
+              (projectWorkoutHeading(session.label, '', session.sequence) ===
+                '' &&
+                delivered.includes(`📅 *`)),
           )
         )
           return null;

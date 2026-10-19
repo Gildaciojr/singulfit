@@ -23,7 +23,7 @@ describe('Workout human presentation', () => {
     };
     const before = JSON.stringify(plan);
     const output = new WorkoutPlanV2Formatter().format(plan).join('\n');
-    expect(output).toContain('📈 *Progressão*');
+    expect(output).toContain('📈 *Como evoluir*');
     expect(output).toContain(
       'Se completar as sessões sem dor: Mantenha a técnica e o esforço confortável',
     );
@@ -53,7 +53,7 @@ describe('Workout human presentation', () => {
       };
       const output = new WorkoutPlanV2Formatter().format(plan).join('\n');
       expect(output).not.toContain(actionCode);
-      expect(output).not.toContain('📈 *Progressão*');
+      expect(output).not.toContain('📈 *Como evoluir*');
     },
   );
   it.each([
@@ -84,7 +84,7 @@ describe('Workout human presentation', () => {
         /SEGREDO_|AIJob|promptVersionId|12f2331b|```|arbitrário/u,
       );
       expect(output).toContain('Não consegui apresentar');
-      expect(output).toContain('• 4 séries × 8–12 repetições');
+      expect(output).toContain('4 séries × 8–12 repetições');
     },
   );
   it.each([
@@ -114,7 +114,7 @@ describe('Workout human presentation', () => {
       ].join('\n\n');
       expect(text).not.toContain(unsafe);
       expect(text).not.toMatch(/```|\|\s*internal\s*\|/u);
-      expect(text).toContain('• 4 séries × 8–12 repetições');
+      expect(text).toContain('4 séries × 8–12 repetições');
       expect(text).not.toContain('Dica segura.');
       expect(text).not.toContain('Interrompa se sentir dor.');
       expect(text).toContain('Não consegui apresentar');
@@ -131,9 +131,7 @@ describe('Workout human presentation', () => {
     };
     const before = JSON.stringify(activity);
     const text = new WorkoutPlanV2Formatter().formatActivity(activity);
-    expect(text).toContain('Tempo total: 5 min');
-    expect(text).toContain('2 rodadas × 1 min 30 s de trabalho');
-    expect(text).toContain('Recuperação: 40 s');
+    expect(text).toContain('2 × 1min30 (pausa 40s)');
     expect(JSON.stringify(activity)).toBe(before);
   });
   it.each([
@@ -152,7 +150,7 @@ describe('Workout human presentation', () => {
       repetitions: '3 por lado',
     });
     expect(text).toContain(
-      '• Tempo total: 5 min\n• Sustentação: 30 s por posição\n• Repetições: 3 repetições por lado',
+      '5 min · segure 30s por posição · 3 repetições por lado',
     );
     expect(text).not.toContain('300s.');
   });
@@ -166,21 +164,21 @@ describe('Workout human presentation', () => {
       .join('\n\n');
     expect(text.split(plan.title)).toHaveLength(2);
     expect(text.split('Gildacio')).toHaveLength(2);
-    expect(text.split('Modalidade:*')).toHaveLength(2);
-    expect(text.split('Objetivo:*')).toHaveLength(2);
+    expect(text.split('foco em')).toHaveLength(2);
     for (const day of ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta'])
-      expect(text).toContain(`📅 *${day} —`);
+      expect(text).toContain(`📅 *${day}*`);
     expect(text).toContain('4 séries');
-    expect(text).toContain('Descanso: 1 min 30 s');
-    expect(text).toContain('peso corporal');
-    expect(text).toContain('Intensidade: moderada');
+    expect(text).toContain('descanso 1min30');
+    // Bodyweight is the default and is no longer repeated on every line.
+    expect(text).not.toContain('peso corporal');
+    expect(text).toContain('_Ritmo: moderado');
   });
   it('keeps a natural unnamed opening and does not claim unconfirmed weekdays', () => {
     const text = new WorkoutPlanV2Formatter()
       .format(qualityPlan())
       .join('\n\n');
-    expect(text).toMatch(/^Preparei/u);
-    expect(text).toContain('*Sessão 1');
+    expect(text).toMatch(/^\*Seu treino da semana\* 💪/u);
+    expect(text).toContain('*Sessão 1*');
     expect(text).not.toContain('undefined');
   });
   it('renders five days as mobile exercise blocks with whitespace and safe WhatsApp hierarchy', () => {
@@ -188,44 +186,45 @@ describe('Workout human presentation', () => {
       preferredName: 'Ana',
       weekdays: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
     });
-    expect(parts).toHaveLength(6);
-    expect(parts[0]).toMatch(/^Ana, preparei 5 sessões/u);
-    expect(parts.join('\n\n').match(/preparei/gu)).toHaveLength(1);
-    expect(parts[0]).toContain('🏋️ *Sua semana na academia*\n\n');
-    for (const [index, day] of parts.slice(1).entries()) {
+    // Summary + five days + closing invitation.
+    expect(parts).toHaveLength(7);
+    expect(parts[0]).toMatch(
+      /^\*Seu treino da semana, Ana\* 💪\n_Sua semana na academia_\n/u,
+    );
+    expect(parts.join('\n\n').match(/Ana/gu)).toHaveLength(1);
+    expect(parts[0]).toContain('5x por semana (seg, ter, qua, qui, sex)');
+    for (const [index, day] of parts.slice(1, 6).entries()) {
       expect(day).toMatch(
-        /^(?:━━━━━━━━━━━━━━\n\n)?📅 \*[^\n]+\*\n⏱️ \*Duração estimada:\* ~60 min\n\n🔥 \*Aquecimento\*\n\n/u,
+        /^(?:━━━━━━━━━━━━━━\n\n)?📅 \*[^\n]+\*[^\n]* · ~60 min\n\n🔥 \*Aquecimento\*/u,
       );
-      expect(day).toMatch(/\n\n💪 \*Força principal\*\n\n\*\d+\. /u);
-      const exercises = day.match(/\*\d+\. [^\n*]+\*\n• [^\n]+/gu) ?? [];
-      expect(exercises.length).toBeGreaterThanOrEqual(7);
-      expect(day.startsWith('━━━━━━━━━━━━━━')).toBe(index > 0);
-      expect(day).toMatch(/\n\n💡 /u);
+      expect(day).toMatch(/\n\n💪 \*Força\*(?: · [^\n]+)?\n\n\*\d+\. /u);
+      const exercises = day.match(/\*\d+\. [^\n*]+\*\n[^\n]+/gu) ?? [];
+      expect(exercises.length).toBeGreaterThanOrEqual(4);
+      expect(day).toMatch(/\n💡 /u);
       expect(day).not.toMatch(
-        /rodada\(s\)|repetição\(ões\)|\d+(?:seg|s\b)|^#|<[^>]+>/mu,
+        /rodada\(s\)|repetição\(ões\)|\d+seg|^#|<[^>]+>|\d\.\d{3,}/mu,
       );
       expect(day.split('*').length % 2).toBe(1);
-      expect(day).toMatch(/\n\n🧘 \*Finalização\*/u);
+      expect(day).toMatch(/\n\n🧘 \*Volta à calma\*/u);
       expect(day.includes('🧩 *Mobilidade*')).toBe(index === 2);
+      expect(day.startsWith('━━━━━━━━━━━━━━')).toBe(index > 0);
+      expect(day).toMatch(/\n\n_Ritmo: [^\n]+_$/u);
     }
-    expect(parts[5]).toContain(
-      '• 4 rodadas × 40 s de trabalho\n• Recuperação: 1 min entre rodadas\n• Tempo total: 5 min 40 s',
-    );
+    expect(parts[5]).toContain('4 × 40s (pausa 1 min)');
     expect(parts.join('\n\n')).toContain('\n\n━━━━━━━━━━━━━━\n\n📅 *Terça');
-    expect(parts[0].match(/📍/gu)).toHaveLength(1);
-    expect(parts[0]).toContain('🏃 *Modalidade:*');
+    expect(parts[6]).toContain('É só me dizer.');
     expect(parts.join('\n\n')).not.toMatch(
-      /Séries:|Rodadas:|série\(s\)|rodada\(s\)/u,
+      /Séries:|Rodadas:|série\(s\)|rodada\(s\)|RPE|Esforço: RPE/u,
     );
   });
   it('uses human singular and plural prescriptions without invented fields', () => {
     const formatter = new WorkoutPlanV2Formatter();
     expect(
       formatter.formatActivity({ ...strength(), sets: 1, repetitions: '1' }),
-    ).toContain('• 1 série × 1 repetição');
+    ).toContain('1 série × 1 repetição');
     expect(
       formatter.formatActivity({ ...strength(), sets: 3, repetitions: '8-10' }),
-    ).toContain('• 3 séries × 8–10 repetições');
+    ).toContain('3 séries × 8–10 repetições');
     expect(
       formatter.formatActivity({
         ...strength(),
@@ -262,5 +261,26 @@ describe('Workout human presentation', () => {
     expect(text.length).toBeGreaterThan(4000);
     expect(text).toContain('Agachamento controlado');
     expect(text).not.toContain('Não consegui');
+  });
+  it('never prints raw float durations and keeps the closing invitation', () => {
+    const session = {
+      ...qualitySession(),
+      estimatedDurationMinutes: 15.333333333333334,
+    };
+    const text = new WorkoutPlanV2Formatter().formatSession(session);
+    expect(text).toContain('~15 min');
+    expect(text).not.toMatch(/\d\.\d{2,}/u);
+    const plan = { ...qualityPlan(), sessions: [session] };
+    const parts = new WorkoutPlanV2Formatter().format(plan);
+    expect(parts[parts.length - 1]).toContain('É só me dizer.');
+  });
+  it('drops a leading sentence that repeats the dose and keeps the coaching', () => {
+    const text = new WorkoutPlanV2Formatter().formatActivity({
+      ...strength(),
+      instruction:
+        '3 séries de 10 a 12 repetições. Agache devagar e controle a subida.',
+    });
+    expect(text).toMatch(/💡 [A-Z]/u);
+    expect(text).not.toContain('💡 3 séries');
   });
 });

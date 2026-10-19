@@ -648,8 +648,8 @@ describe('Commercial modality matrix without provider calls', () => {
       const before = JSON.stringify(plan);
       const messages = new WorkoutPlanV2Formatter().format(plan);
       const output = messages.join('\n');
-      expect(output).toContain(`Frequência:* ${item.frequency}x`);
-      expect(output).toContain(`${item.minutes} min por sessão`);
+      expect(output).toContain(`${item.frequency}x por semana`);
+      expect(output).toContain(`~${item.minutes} min`);
       expect(output).not.toMatch(
         /NOT_SET|CURRENT_EXPLICIT|BODYWEIGHT|movementPattern|AIJob|Padrão de|Movimento de empurrar/u,
       );

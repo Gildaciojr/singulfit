@@ -48,7 +48,9 @@ describe('Workout semantic WhatsApp chunks', () => {
       expect(body.trim()).not.toMatch(/━━━━━━━━━━━━━━$/u);
       expect(body).not.toMatch(/━━━━━━━━━━━━━━\n\n(?!📅)/u);
     }
-    expect(chunks.join('').match(/Ana, preparei/gu)).toHaveLength(1);
+    expect(chunks.join('').match(/Seu treino da semana, Ana/gu)).toHaveLength(
+      1,
+    );
     expect(chunkWorkoutWhatsApp(original)).toEqual(chunks);
   });
   it('splits an oversized session between complete exercises and keeps their guidance and alerts', () => {

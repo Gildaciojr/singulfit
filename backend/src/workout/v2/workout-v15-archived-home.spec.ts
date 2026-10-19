@@ -15,11 +15,15 @@ const directory = process.env.SINGULFIT_WORKOUT_V15_EVIDENCE_DIR;
       expect(validation.status).not.toBe('INVALID');
       expect(candidate.sessions).toHaveLength(3);
       expect(candidate.sessions.map((s) => s.weekday)).toEqual([
-        'MONDAY', 'WEDNESDAY', 'FRIDAY',
+        'MONDAY',
+        'WEDNESDAY',
+        'FRIDAY',
       ]);
       for (const session of candidate.sessions) {
         expect(session.blocks.map((b) => b.type)).toEqual([
-          'WARM_UP', 'STRENGTH', 'COOLDOWN',
+          'WARM_UP',
+          'STRENGTH',
+          'COOLDOWN',
         ]);
         expect(session.estimatedDurationMinutes).toBeLessThanOrEqual(35);
       }
@@ -33,11 +37,12 @@ const directory = process.env.SINGULFIT_WORKOUT_V15_EVIDENCE_DIR;
       const messages = new WorkoutPlanV2Formatter().format(result, {
         weekdays: candidate.sessions.map((s) => s.weekday ?? null),
       });
-      expect(messages).toHaveLength(4);
-      for (const msg of messages.slice(1)) {
+      // Summary + three days + closing invitation.
+      expect(messages).toHaveLength(5);
+      for (const msg of messages.slice(1, 4)) {
         const warmup = msg.indexOf('🔥 *Aquecimento*');
-        const main = msg.indexOf('💪 *Força principal*');
-        const cooldown = msg.indexOf('🧘 *Finalização*');
+        const main = msg.indexOf('💪 *Força*');
+        const cooldown = msg.indexOf('🧘 *Volta à calma*');
         expect(warmup).toBeGreaterThanOrEqual(0);
         expect(main).toBeGreaterThan(warmup);
         expect(cooldown).toBeGreaterThan(main);

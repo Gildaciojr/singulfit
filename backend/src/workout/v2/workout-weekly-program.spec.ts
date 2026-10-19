@@ -161,7 +161,7 @@ describe('Backend-owned weekly slots V15, no provider', () => {
         expect(session.blocks[1].type).not.toBe('COOLDOWN');
         const projection = new WorkoutPlanV2Formatter().formatSession(session);
         const warmup = projection.indexOf('🔥 *Aquecimento*');
-        const cooldown = projection.indexOf('🧘 *Finalização*');
+        const cooldown = projection.indexOf('🧘 *Volta à calma*');
         expect(warmup).toBeGreaterThanOrEqual(0);
         expect(cooldown).toBeGreaterThan(warmup);
       }

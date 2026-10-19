@@ -55,15 +55,20 @@ export function withWeeklyFrequencyFromAvailableDays(
   context: WorkoutPlanningContext,
 ): WorkoutPlanningContext {
   const days = context.training.availableTrainingDays;
-  if (
-    context.training.weeklyFrequency.status !== 'NOT_SET' ||
-    days.status !== 'CONFIRMED' ||
-    days.value.length < 1 ||
-    days.value.length > 7 ||
-    new Set(days.value).size !== days.value.length
-  )
-    return context;
-  const value = days.value.length;
+  if (context.training.weeklyFrequency.status !== 'NOT_SET') return context;
+  const confirmedDays =
+    days.status === 'CONFIRMED' &&
+    days.value.length >= 1 &&
+    days.value.length <= 7 &&
+    new Set(days.value).size === days.value.length;
+  // Without any day information, a single weekly session is not a plan.
+  // Three sessions is a conservative, adjustable start (disclosed to the user).
+  if (!confirmedDays && days.status !== 'NOT_SET') return context;
+  if (!confirmedDays && context.safetySignals.length) return context;
+  const value = confirmedDays ? days.value.length : 3;
+  const source = confirmedDays
+    ? ('SAFE_INFERENCE' as const)
+    : ('CONSERVATIVE_DEFAULT' as const);
   return Object.freeze({
     ...context,
     training: Object.freeze({
@@ -75,8 +80,8 @@ export function withWeeklyFrequencyFromAvailableDays(
       weeklyFrequency: Object.freeze({
         value,
         status: 'INFERRED' as const,
-        source: 'SAFE_INFERENCE' as const,
-        confidence: 'MEDIUM' as const,
+        source,
+        confidence: confirmedDays ? ('MEDIUM' as const) : ('LOW' as const),
       }),
     }),
   });

@@ -120,9 +120,9 @@ describe('Production GYM commercial presentation hotfix', () => {
   });
   it.each([
     ['CONTINUOUS', 1, 'Circuito contínuo'],
-    ['CONTINUOUS', 2, '2 rodadas'],
-    ['ROUNDS', 1, '1 rodada'],
-    ['ROUNDS', 2, '2 rodadas'],
+    ['CONTINUOUS', 2, '2 voltas'],
+    ['ROUNDS', 1, '1 volta'],
+    ['ROUNDS', 2, '2 voltas'],
     ['FOR_TIME', null, 'Por tempo'],
     ['INTERVAL', 2, 'Intervalado'],
     ['AMRAP', null, 'AMRAP'],
@@ -147,9 +147,11 @@ describe('Production GYM commercial presentation hotfix', () => {
     if (format === 'CONTINUOUS' && rounds === 1) {
       expect(output).not.toContain('Circuito contínuo');
       expect(output).toContain('Caminhada');
-      expect(output).toContain('Tempo: 10 min');
+      expect(output).toContain('10 min');
     } else expect(output).toContain(expected);
-    expect(output).not.toMatch(/CONTINUOUS|FOR_TIME|INTERVAL|1 rodadas/u);
+    expect(output).not.toMatch(
+      /CONTINUOUS|FOR_TIME|INTERVAL|1 rodadas|1 voltas/u,
+    );
     if (format === 'CONTINUOUS' && rounds === 1)
       expect(output).not.toContain('rodada');
   });
@@ -157,7 +159,8 @@ describe('Production GYM commercial presentation hotfix', () => {
     const source = commercialWorkoutPlan();
     const plan = { ...source, sessions: source.sessions.slice(0, 4) };
     const original = formatter.format(plan).join('\n\n');
-    const chunks = chunkWorkoutWhatsApp(original, 1100);
+    // The compact layout is shorter; a smaller limit still forces day splits.
+    const chunks = chunkWorkoutWhatsApp(original, 700);
     expect(plan.sessions).toHaveLength(4);
     expect(chunks.length).toBeGreaterThan(4);
     chunks

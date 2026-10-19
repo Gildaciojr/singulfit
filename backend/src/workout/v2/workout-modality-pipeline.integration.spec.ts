@@ -397,7 +397,7 @@ describe('Understanding → builder → engine → parser/validator → formatte
         expect(output).not.toContain('Clean técnico com barra');
       expect(output).toContain(
         level === 'BEGINNER'
-          ? 'peso corporal'
+          ? 'Agachamento com apoio e scaling'
           : level === 'INTERMEDIATE'
             ? 'halteres'
             : 'barra',

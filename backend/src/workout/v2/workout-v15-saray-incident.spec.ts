@@ -34,6 +34,7 @@ async function sarayLike(
     experience?: string;
     weeklyFrequency?: number;
     authorized?: boolean;
+    noDays?: boolean;
   } = {},
 ) {
   const base = routingSnapshot();
@@ -56,7 +57,9 @@ async function sarayLike(
     },
     routine: {
       ...base.routine,
-      availableTrainingDays: knownDatum(['MONDAY', 'WEDNESDAY', 'FRIDAY']),
+      availableTrainingDays: overrides.noDays
+        ? unknownDatum<readonly string[]>()
+        : knownDatum(['MONDAY', 'WEDNESDAY', 'FRIDAY']),
     },
     restrictions: { ...base.restrictions, physicalLimitations: knownDatum([]) },
   };
@@ -199,5 +202,13 @@ describe('P0 Saray 19/10: V15 weekly facts before AIJob', () => {
       promptName: WORKOUT_PLANNING_V2_PROMPT_V12.name,
     });
     expect(payloadOf(s.runTextJob)).not.toContain('weeklyBlueprint');
+  });
+  it('proposes a conservative 3x week when neither days nor frequency exist', async () => {
+    const s = await sarayLike(MESSAGES[1], 'no-days', { noDays: true });
+    await expect(s.engine.generateCandidate(s.input)).rejects.toThrow(
+      'PROVIDER_NOT_CALLED_IN_TEST',
+    );
+    expect(payloadOf(s.runTextJob).match(/"maximumSeconds":/g)?.length).toBe(3);
+    expect(payloadOf(s.runTextJob)).toContain('CONSERVATIVE_DEFAULT');
   });
 });

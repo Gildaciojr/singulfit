@@ -327,6 +327,10 @@ export interface WorkoutPublicActivityProjection {
   readonly alerts: readonly string[];
   readonly repetitions: string | null;
   readonly omittedUnverifiedText: boolean;
+  /** Verified authored name; for warm-up/cool-down lines it reads better than
+   * the structural endurance mode ("Caminhada") when the AI described e.g.
+   * breathing or mobility. Null when the authored name is not verified. */
+  readonly verifiedName: string | null;
 }
 
 export function projectWorkoutActivity(
@@ -380,6 +384,7 @@ export function projectWorkoutActivity(
     instruction: instruction ?? '',
     alerts: Object.freeze(alerts),
     repetitions,
+    verifiedName: supportedName,
     omittedUnverifiedText:
       (!supportedName && activity.kind !== 'ENDURANCE') ||
       (activity.instruction.trim().length > 0 && instruction === null) ||

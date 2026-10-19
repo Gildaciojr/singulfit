@@ -319,11 +319,14 @@ export function compileWorkoutWeeklyProgram(
           ...program.adaptationRules,
           program.weeklyRationale,
           ...blueprint.slots.map((s) => program.slots[s.key].recovery),
-          (context.resolvedFacts?.weeklyFrequency?.source ===
-            'SAFE_INFERENCE' &&
-          context.training.weeklyFrequency.status === 'INFERRED'
+          (context.training.weeklyFrequency.status === 'INFERRED' &&
+          context.resolvedFacts?.weeklyFrequency?.source === 'SAFE_INFERENCE'
             ? `Frequência proposta: ${context.training.weeklyFrequency.value} sessões por semana, conforme os dias que você informou; posso ajustar se quiser. `
-            : '') +
+            : context.training.weeklyFrequency.status === 'INFERRED' &&
+                context.resolvedFacts?.weeklyFrequency?.source ===
+                  'CONSERVATIVE_DEFAULT'
+              ? `Frequência proposta: ${context.training.weeklyFrequency.value} sessões por semana, um ponto de partida seguro; posso ajustar se quiser. `
+              : '') +
             (context.training.sessionDurationMinutes.status === 'INFERRED'
               ? `Duração proposta ajustável: até ${context.training.sessionDurationMinutes.value} minutos; não é um tempo informado por você. `
               : '') +
@@ -449,4 +452,4 @@ export function isWeeklyVolumeReduction(
   );
 }
 export const WEEKLY_VOLUME_REPAIR_GUIDANCE =
-  'Volume/budget: in ROUNDS, FOR_TIME and INTERVAL blocks, sets count per round, so total sets = sets x rounds. Use sets 1 per activity in circuits or reduce rounds/activities. Keep each session within its budgetSeconds and total strength sets within the reported limit. Only reduce volume; never add activities, intensity or equipment. Laterality must match the instruction text (alternating => ALTERNATING, each side => PER_SIDE).';
+  'Volume/budget: in ROUNDS, FOR_TIME and INTERVAL blocks, sets count per round (total sets = sets x rounds). Fix it with sets 1 per activity and 2-3 rounds; never collapse to a single round unless two rounds cannot fit the budget. The main block must still use most of its budgetSeconds (execution and rest included) without exceeding it, and total strength sets must stay within the reported limit. Never add equipment or intensity. Laterality must match the instruction text (alternating => ALTERNATING, each side => PER_SIDE).';
