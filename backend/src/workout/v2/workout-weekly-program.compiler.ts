@@ -303,36 +303,54 @@ export function compileWorkoutWeeklyProgram(
           );
       }
   }
-  if (errors.length) throw new WorkoutDraftCompilationError(errors);
-  const candidate = compileWorkoutDraftV14(
-    {
-      draftVersion: 14,
-      modality: strategy.modality,
-      objective:
-        strategy.objective.status === 'NOT_SET'
-          ? 'GENERAL_HEALTH'
-          : strategy.objective.value,
-      title: program.title,
-      sessions,
-      progression: [],
-      adaptationRules: [
-        ...program.adaptationRules,
-        program.weeklyRationale,
-        ...blueprint.slots.map((s) => program.slots[s.key].recovery),
-        (context.resolvedFacts?.weeklyFrequency?.source === 'SAFE_INFERENCE' &&
-        context.training.weeklyFrequency.status === 'INFERRED'
-          ? `Frequência proposta: ${context.training.weeklyFrequency.value} sessões por semana, conforme os dias que você informou; posso ajustar se quiser. `
-          : '') +
-          (context.training.sessionDurationMinutes.status === 'INFERRED'
-            ? `Duração proposta ajustável: até ${context.training.sessionDurationMinutes.value} minutos; não é um tempo informado por você. `
+  const compileDraft = () =>
+    compileWorkoutDraftV14(
+      {
+        draftVersion: 14,
+        modality: strategy.modality,
+        objective:
+          strategy.objective.status === 'NOT_SET'
+            ? 'GENERAL_HEALTH'
+            : strategy.objective.value,
+        title: program.title,
+        sessions,
+        progression: [],
+        adaptationRules: [
+          ...program.adaptationRules,
+          program.weeklyRationale,
+          ...blueprint.slots.map((s) => program.slots[s.key].recovery),
+          (context.resolvedFacts?.weeklyFrequency?.source ===
+            'SAFE_INFERENCE' &&
+          context.training.weeklyFrequency.status === 'INFERRED'
+            ? `Frequência proposta: ${context.training.weeklyFrequency.value} sessões por semana, conforme os dias que você informou; posso ajustar se quiser. `
             : '') +
-          'O teto de cada bloco inclui execução e pausas. Não acelere para concluir séries; interrompa ao atingir o teto e reavalie o volume.',
-      ],
-    },
-    context,
-    strategy,
-    15,
-  );
+            (context.training.sessionDurationMinutes.status === 'INFERRED'
+              ? `Duração proposta ajustável: até ${context.training.sessionDurationMinutes.value} minutos; não é um tempo informado por você. `
+              : '') +
+            'O teto de cada bloco inclui execução e pausas. Não acelere para concluir séries; interrompa ao atingir o teto e reavalie o volume.',
+        ],
+      },
+      context,
+      strategy,
+      15,
+    );
+  if (errors.length) {
+    // One bounded repair must see every correctable issue at once. Downstream
+    // issues are merged only when repair-eligible; unsafe ones never widen it.
+    try {
+      compileDraft();
+    } catch (error: unknown) {
+      if (error instanceof WorkoutDraftCompilationError)
+        for (const downstream of error.validation.issues)
+          if (
+            weeklyProgramRepairAllowed([downstream]) &&
+            !errors.some((e) => isDeepStrictEqual(e, downstream))
+          )
+            errors.push(downstream);
+    }
+    throw new WorkoutDraftCompilationError(errors);
+  }
+  const candidate = compileDraft();
   // Positional compile keys are mechanical; never expose an invented weekday.
   return {
     ...candidate,
@@ -411,8 +429,24 @@ export function weeklyProgramRepairAllowed(
   const errors = issues.filter((i) => i.severity === 'ERROR');
   return (
     errors.length > 0 &&
-    errors.every((i) =>
-      ['STRUCTURE', 'TECHNICAL_DECISION'].includes(classifyWeeklyFailure(i)),
+    errors.every(
+      (i) =>
+        ['STRUCTURE', 'TECHNICAL_DECISION'].includes(
+          classifyWeeklyFailure(i),
+        ) || isWeeklyVolumeReduction(i),
     )
   );
 }
+/** Excess strength volume stays UNSAFE for reporting, but one bounded repair
+ * may only REDUCE it: the repaired program is recompiled and every original
+ * safety limit (volume, budget, equipment, limitations) is enforced again. */
+export function isWeeklyVolumeReduction(
+  i: WorkoutPlanValidationIssue,
+): boolean {
+  return (
+    i.code === 'VOLUME_EXCESSIVE' &&
+    i.reason === 'CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE'
+  );
+}
+export const WEEKLY_VOLUME_REPAIR_GUIDANCE =
+  'Volume/budget: in ROUNDS, FOR_TIME and INTERVAL blocks, sets count per round, so total sets = sets x rounds. Use sets 1 per activity in circuits or reduce rounds/activities. Keep each session within its budgetSeconds and total strength sets within the reported limit. Only reduce volume; never add activities, intensity or equipment. Laterality must match the instruction text (alternating => ALTERNATING, each side => PER_SIDE).';

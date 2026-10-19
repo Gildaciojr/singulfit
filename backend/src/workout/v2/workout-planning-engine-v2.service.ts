@@ -29,6 +29,8 @@ import {
 } from './workout-weekly-program.contract';
 import {
   compileWorkoutWeeklyProgram,
+  isWeeklyVolumeReduction,
+  WEEKLY_VOLUME_REPAIR_GUIDANCE,
   weeklyProgramRepairAllowed,
 } from './workout-weekly-program.compiler';
 import {
@@ -689,7 +691,17 @@ export class WorkoutPlanningEngineV2Service {
                     'safetyPolicy',
                     'ownership',
                   ],
-                  instruction: `Correct only reported issues; return the complete V${definition.version} program. Preserve weeklyBlueprint, authorization and safety evidence; never change an unsafe proposal to PASS by relabeling.`,
+                  instruction:
+                    `Correct only reported issues; return the complete V${definition.version} program. Preserve weeklyBlueprint, authorization and safety evidence; never change an unsafe proposal to PASS by relabeling.` +
+                    (definition.version >= 15 &&
+                    error.validation.issues.some(
+                      (i) =>
+                        isWeeklyVolumeReduction(i) ||
+                        i.reason === 'DOSE_EXCEEDS_AUTHORED_BUDGET' ||
+                        i.reason === 'TEXT_DOSE_LATERALITY_CONTRADICTION',
+                    )
+                      ? ` ${WEEKLY_VOLUME_REPAIR_GUIDANCE}`
+                      : ''),
                 },
               });
             }
