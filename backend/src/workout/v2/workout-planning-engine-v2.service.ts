@@ -23,7 +23,7 @@ import { freezeWorkoutPlanV2 } from './workout-plan-v2.freeze';
 import { WorkoutPlanV2Parser } from './workout-plan-v2.parser';
 import {
   buildWorkoutWeeklyBlueprint,
-  withWeeklyDurationProposal,
+  withWeeklyFactProposals,
   workoutWeeklyProgramSchema,
   type WorkoutWeeklyBlueprint,
 } from './workout-weekly-program.contract';
@@ -348,7 +348,7 @@ export class WorkoutPlanningEngineV2Service {
         : null;
     // Admission flags govern NEW operations. An existing V15 operation retains
     // its immutable identity after revocation, including pending/terminal jobs.
-    const v15Context = withWeeklyDurationProposal(v14Context);
+    const v15Context = withWeeklyFactProposals(v14Context);
     const v15Identity = input.currentRequest?.requestId
       ? identity
       : this.canonicalJson({
@@ -418,9 +418,7 @@ export class WorkoutPlanningEngineV2Service {
             )
           : prepared.context;
       const effectiveContext =
-        definition.version >= 15
-          ? withWeeklyDurationProposal(context)
-          : context;
+        definition.version >= 15 ? withWeeklyFactProposals(context) : context;
       const strategy = this.strategyBuilder.build(effectiveContext, 13);
       prepared = { ...prepared, context: effectiveContext, strategy };
       payload = { ...payload, context: effectiveContext, strategy };

@@ -72,10 +72,20 @@ describe('Backend-owned weekly slots V15, no provider', () => {
     expect(
       withWeeklyDurationProposal({ ...missing, safetySignals: ['ACUTE_PAIN'] }),
     ).toHaveProperty('training.sessionDurationMinutes.status', 'NOT_SET');
+    // P0 19/10: unknown experience is planned beginner-conservative.
     expect(
       withWeeklyDurationProposal({
         ...missing,
         training: { ...missing.training, experience: { status: 'NOT_SET' } },
+      }),
+    ).toHaveProperty('training.sessionDurationMinutes.status', 'INFERRED');
+    expect(
+      withWeeklyDurationProposal({
+        ...missing,
+        training: {
+          ...missing.training,
+          experience: { status: 'CONFIRMED', value: 'INTERMEDIATE' },
+        },
       }),
     ).toHaveProperty('training.sessionDurationMinutes.status', 'NOT_SET');
   });
@@ -441,7 +451,11 @@ describe('Backend-owned weekly slots V15, no provider', () => {
     ).toBe(true);
     expect(
       weeklyProgramRepairAllowed([
-        i('SAFETY', 'PROGRESSION_BASE_OR_DIRECTION_INVALID', 'AGGRESSIVE_PROGRESSION'),
+        i(
+          'SAFETY',
+          'PROGRESSION_BASE_OR_DIRECTION_INVALID',
+          'AGGRESSIVE_PROGRESSION',
+        ),
       ]),
     ).toBe(true);
     expect(

@@ -11,6 +11,7 @@ import type { WorkoutPlanningValue } from '../workout-planning-context.contract'
 import type { PreparedWorkoutPlanningV2 } from '../workout-planning-generation.contract';
 import { isRetryableWorkoutPersistenceError } from '../persistence/workout-persistence-retry.policy';
 import { DurableTextPendingError } from '../../../ai/durable-text-operation.contract';
+import { WorkoutWeeklyFactsRequiredError } from '../workout-weekly-program.contract';
 
 @Injectable()
 export class WorkoutApplicationExecutorService {
@@ -107,11 +108,34 @@ export class WorkoutApplicationExecutorService {
     const preflight = this.preflight(input.generationInput);
     if (preflight.kind !== 'READY') return preflight;
     const prepared = preflight.prepared;
-    const generation = await this.engine.generateCandidate(
-      input.generationInput,
-      prepared,
-      { applicationInput: input, pollWindowMs: options.pollWindowMs },
-    );
+    let generation: Awaited<
+      ReturnType<WorkoutPlanningEngineV2Service['generateCandidate']>
+    >;
+    try {
+      generation = await this.engine.generateCandidate(
+        input.generationInput,
+        prepared,
+        { applicationInput: input, pollWindowMs: options.pollWindowMs },
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof WorkoutWeeklyFactsRequiredError)) throw error;
+      // Raised before any AIJob/quota reservation: ask, never a generic failure.
+      this.logger.warn(
+        `Workout weekly facts required: ${JSON.stringify({
+          requestId: input.generationInput.currentRequest?.requestId ?? null,
+          missingFields: error.missingFields,
+        })}`,
+      );
+      return Object.freeze({
+        kind: 'CLARIFICATION' as const,
+        resolutionReason: error.message,
+        readiness: prepared.readiness ?? null,
+        missingFields: Object.freeze([...error.missingFields]),
+        confirmationRequiredFields: Object.freeze([]),
+        safetyFlags: prepared.readiness?.safetyFlags ?? Object.freeze([]),
+        aiJobCompleted: false as const,
+      });
+    }
     const persisted = await this.persistence
       .persist({
         expectedActivePlanId:

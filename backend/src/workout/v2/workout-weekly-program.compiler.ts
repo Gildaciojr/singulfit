@@ -319,9 +319,13 @@ export function compileWorkoutWeeklyProgram(
         ...program.adaptationRules,
         program.weeklyRationale,
         ...blueprint.slots.map((s) => program.slots[s.key].recovery),
-        (context.training.sessionDurationMinutes.status === 'INFERRED'
-          ? `Duração proposta ajustável: até ${context.training.sessionDurationMinutes.value} minutos; não é um tempo informado por você. `
+        (context.resolvedFacts?.weeklyFrequency?.source === 'SAFE_INFERENCE' &&
+        context.training.weeklyFrequency.status === 'INFERRED'
+          ? `Frequência proposta: ${context.training.weeklyFrequency.value} sessões por semana, conforme os dias que você informou; posso ajustar se quiser. `
           : '') +
+          (context.training.sessionDurationMinutes.status === 'INFERRED'
+            ? `Duração proposta ajustável: até ${context.training.sessionDurationMinutes.value} minutos; não é um tempo informado por você. `
+            : '') +
           'O teto de cada bloco inclui execução e pausas. Não acelere para concluir séries; interrompa ao atingir o teto e reavalie o volume.',
       ],
     },

@@ -2,6 +2,7 @@ import type { WorkoutWeekday } from '@prisma/client';
 import type { OpenAIJsonSchema } from '../../ai/interfaces/openai.interface';
 import type { WorkoutPlanningContext } from './workout-planning-context.contract';
 import type { WorkoutPlanningStrategy } from './workout-planning-strategy.contract';
+import type { WorkoutReadinessField } from './workout-planning-artifact.contract';
 import type {
   WorkoutDraftActivityV14,
   WorkoutClockV14,
@@ -19,8 +20,11 @@ export function withWeeklyDurationProposal(
     context.modality.value !== 'HOME_WORKOUT' ||
     context.training.environment.status !== 'CONFIRMED' ||
     context.training.environment.value !== 'HOME' ||
-    context.training.experience.status !== 'CONFIRMED' ||
-    context.training.experience.value !== 'BEGINNER' ||
+    // Unknown experience is planned as beginner-conservative; a confirmed
+    // intermediate/advanced athlete still needs a declared duration.
+    (context.training.experience.status !== 'NOT_SET' &&
+      (context.training.experience.status !== 'CONFIRMED' ||
+        context.training.experience.value !== 'BEGINNER')) ||
     context.safetySignals.length ||
     context.movementConstraints.length
   )
@@ -44,6 +48,77 @@ export function withWeeklyDurationProposal(
       }),
     }),
   });
+}
+/** A proposal, never a confirmed profile fact: the user's own confirmed
+ * training days imply how many weekly sessions fit their routine. */
+export function withWeeklyFrequencyFromAvailableDays(
+  context: WorkoutPlanningContext,
+): WorkoutPlanningContext {
+  const days = context.training.availableTrainingDays;
+  if (
+    context.training.weeklyFrequency.status !== 'NOT_SET' ||
+    days.status !== 'CONFIRMED' ||
+    days.value.length < 1 ||
+    days.value.length > 7 ||
+    new Set(days.value).size !== days.value.length
+  )
+    return context;
+  const value = days.value.length;
+  return Object.freeze({
+    ...context,
+    training: Object.freeze({
+      ...context.training,
+      weeklyFrequency: Object.freeze({ status: 'INFERRED' as const, value }),
+    }),
+    resolvedFacts: Object.freeze({
+      ...context.resolvedFacts,
+      weeklyFrequency: Object.freeze({
+        value,
+        status: 'INFERRED' as const,
+        source: 'SAFE_INFERENCE' as const,
+        confidence: 'MEDIUM' as const,
+      }),
+    }),
+  });
+}
+/** V15 admission proposals. Order matters: frequency first, then duration. */
+export function withWeeklyFactProposals(
+  context: WorkoutPlanningContext,
+): WorkoutPlanningContext {
+  return withWeeklyDurationProposal(
+    withWeeklyFrequencyFromAvailableDays(context),
+  );
+}
+export type WorkoutWeeklyMissingField = Extract<
+  WorkoutReadinessField,
+  'SESSION_DURATION' | 'OBJECTIVE' | 'WEEKLY_FREQUENCY'
+>;
+/** Single source of the V15 blueprint admission rule. */
+export function weeklyBlueprintMissingFields(
+  strategy: WorkoutPlanningStrategy,
+): readonly WorkoutWeeklyMissingField[] {
+  const duration = strategy.sessionDurationMinutes;
+  const missing: WorkoutWeeklyMissingField[] = [];
+  if (
+    duration.status === 'NOT_SET' ||
+    !Number.isFinite(duration.value) ||
+    duration.value < 5
+  )
+    missing.push('SESSION_DURATION');
+  if (strategy.objective.status === 'NOT_SET') missing.push('OBJECTIVE');
+  if (
+    !Number.isInteger(strategy.sessionCount) ||
+    strategy.sessionCount < 1 ||
+    strategy.sessionCount > 7
+  )
+    missing.push('WEEKLY_FREQUENCY');
+  return Object.freeze(missing);
+}
+export class WorkoutWeeklyFactsRequiredError extends Error {
+  constructor(readonly missingFields: readonly WorkoutWeeklyMissingField[]) {
+    super('WORKOUT_WEEKLY_AUTHORIZED_FACTS_REQUIRED');
+    this.name = 'WorkoutWeeklyFactsRequiredError';
+  }
 }
 export type WeeklyPhase = 'warmup' | 'main' | 'cooldown';
 export interface WorkoutWeeklyBlueprint {
@@ -107,17 +182,14 @@ export function buildWorkoutWeeklyBlueprint(
   strategy: WorkoutPlanningStrategy,
   requestText = '',
 ): WorkoutWeeklyBlueprint {
+  const missing = weeklyBlueprintMissingFields(strategy);
+  if (missing.length) throw new WorkoutWeeklyFactsRequiredError(missing);
+  // Type narrowing only; weeklyBlueprintMissingFields already rejected these.
   const duration = strategy.sessionDurationMinutes;
-  if (
-    duration.status === 'NOT_SET' ||
-    !Number.isFinite(duration.value) ||
-    duration.value < 5 ||
-    strategy.objective.status === 'NOT_SET' ||
-    !Number.isInteger(strategy.sessionCount) ||
-    strategy.sessionCount < 1 ||
-    strategy.sessionCount > 7
-  )
-    throw new Error('WORKOUT_WEEKLY_AUTHORIZED_FACTS_REQUIRED');
+  if (duration.status === 'NOT_SET')
+    throw new WorkoutWeeklyFactsRequiredError(['SESSION_DURATION']);
+  if (strategy.objective.status === 'NOT_SET')
+    throw new WorkoutWeeklyFactsRequiredError(['OBJECTIVE']);
   const scheduled = context.training.scheduledTrainingDays;
   const available = context.training.availableTrainingDays;
   const days = (
