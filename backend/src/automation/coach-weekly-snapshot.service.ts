@@ -44,6 +44,8 @@ export interface CoachWeeklySnapshot {
   readonly name: string | null;
   readonly meals: number;
   readonly incompleteMeals: number;
+  /** Local days with at least one counted meal; absent on older snapshots. */
+  readonly mealDays?: number;
   readonly calories: number | null;
   readonly protein: number | null;
   readonly carbs: number | null;
@@ -221,6 +223,7 @@ export class CoachWeeklySnapshotService {
       name: user.name?.trim().split(/\s+/u, 1)[0] ?? null,
       meals: nutrition.mealCount,
       incompleteMeals: nutrition.incompleteMealCount ?? 0,
+      mealDays: nutrition.mealDays,
       calories: nutrition.calories,
       protein: nutrition.protein,
       carbs: nutrition.carbs,
@@ -244,116 +247,173 @@ export class CoachWeeklySnapshotService {
   }
 
   render(snapshot: CoachWeeklySnapshot, planType: string = 'PREMIUM'): string {
-    const number = (value: number | null, unit: string) =>
-      value === null
-        ? 'dados incompletos'
-        : `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(value)} ${unit}`;
+    const premium = planType !== 'BASIC';
+    const format = (value: number, digits = 0) =>
+      new Intl.NumberFormat('pt-BR', { maximumFractionDigits: digits }).format(
+        value,
+      );
+    const plural = (count: number, one: string, many: string) =>
+      `${format(count)} ${count === 1 ? one : many}`;
+    const liters = (ml: number) => `${format(ml / 1000, 1)} L`;
     const date = (value: string) =>
       new Date(value).toLocaleDateString('pt-BR', {
         timeZone: snapshot.timezone,
+        day: '2-digit',
+        month: '2-digit',
       });
     const name = snapshot.name?.slice(0, 60);
-    if (planType === 'BASIC') {
-      const water = snapshot.hydration.reduce(
-        (sum, day) => sum + (day.volumeMl ?? 0),
-        0,
-      );
-      return [
-        `${name ? `${name}, ` : ''}vamos olhar sua semana? 💚`,
-        `*${date(snapshot.start)} a ${date(snapshot.cutoff)}*`,
-        '',
-        '*🥗 Alimentação*',
-        `${snapshot.meals} refeições registradas; ${snapshot.incompleteMeals} com dados incompletos.`,
-        snapshot.meals
-          ? `Calorias estimadas nos registros: ${number(snapshot.calories, 'kcal')}.`
-          : 'Ainda não há refeições registradas; isso não significa que você deixou de comer.',
-        '',
-        '*💧 Água e movimento*',
-        snapshot.hydration.length
-          ? `${number(water, 'ml')} informados em ${snapshot.hydration.length} dias.`
-          : 'Sem volumes de água informados.',
-        `${snapshot.confirmedWorkoutReports} relatos explícitos de treino concluído.`,
-        '',
-        snapshot.meals
-          ? `O destaque foi você ter compartilhado ${snapshot.meals} refeições para acompanharmos juntos.`
-          : snapshot.hydration.length
-            ? 'Você compartilhou volumes de água para acompanharmos.'
-            : snapshot.confirmedWorkoutReports
-              ? 'Você compartilhou relatos de treino concluído.'
-              : 'Ainda temos poucos registros para destacar fatos da semana.',
-        'Na próxima semana, me conte como foram suas refeições e sua água quando puder. Sem culpa e sem compensações. 💚',
-      ].join('\n');
-    }
+    const mealDays =
+      snapshot.mealDays && snapshot.mealDays > 0 ? snapshot.mealDays : null;
+    const perDay = (value: number) => (mealDays ? value / mealDays : value);
+    const scope = mealDays
+      ? `por dia, em média, nos ${plural(mealDays, 'dia', 'dias')} com registro`
+      : 'no total da semana';
     const lines = [
-      `${name ? `${name}, ` : ''}vamos olhar sua semana com calma? 💚`,
+      name
+        ? `Oi, ${name}! Chegou seu resumo da semana 💚`
+        : 'Oi! Chegou seu resumo da semana 💚',
       `*${date(snapshot.start)} a ${date(snapshot.cutoff)}*`,
       '',
-      '*🥗 Alimentação registrada*',
-      `${snapshot.meals} refeições; ${snapshot.incompleteMeals} com dados incompletos.`,
-      snapshot.meals
-        ? `Calorias: ${number(snapshot.calories, 'kcal')}. Proteínas: ${number(snapshot.protein, 'g')}; carboidratos: ${number(snapshot.carbs, 'g')}; gorduras: ${number(snapshot.fat, 'g')}.`
-        : 'Ainda não há refeições registradas nesse período.',
-      'Os valores são estimativas dos registros, não o consumo total comprovado da semana.',
-      '',
-      '*💧 Água informada*',
+      '*🥗 Alimentação*',
     ];
-    const targets = snapshot.targets.flatMap((target) =>
-      target.calories !== null ? [target.calories] : [],
+    if (!snapshot.meals)
+      lines.push(
+        'Nenhuma refeição registrada por aqui nesta semana. Tudo bem — isso não quer dizer que você deixou de comer.',
+      );
+    else {
+      lines.push(
+        `Você registrou ${plural(snapshot.meals, 'refeição', 'refeições')} 📸`,
+      );
+      if (snapshot.calories === null)
+        lines.push(
+          snapshot.incompleteMeals
+            ? `Em ${snapshot.incompleteMeals === 1 ? 'uma' : format(snapshot.incompleteMeals)} delas faltaram detalhes para estimar calorias${premium ? ' e macros' : ''}, então não vou chutar números.`
+            : `Faltaram detalhes para estimar calorias${premium ? ' e macros' : ''}, então não vou chutar números.`,
+        );
+      else {
+        lines.push(
+          `Estimativa: ~${format(perDay(snapshot.calories))} kcal ${scope}.`,
+        );
+        if (
+          premium &&
+          snapshot.protein !== null &&
+          snapshot.carbs !== null &&
+          snapshot.fat !== null
+        )
+          lines.push(
+            `Proteínas ${format(perDay(snapshot.protein))} g · carboidratos ${format(perDay(snapshot.carbs))} g · gorduras ${format(perDay(snapshot.fat))} g${mealDays ? ' por dia' : ' na semana'}.`,
+          );
+        else if (premium)
+          lines.push(
+            'Nem todas as refeições trouxeram detalhes para estimar os macros.',
+          );
+      }
+    }
+    if (premium) {
+      const targets = snapshot.targets.flatMap((target) =>
+        target.calories !== null ? [target.calories] : [],
+      );
+      if (targets.length) {
+        const low = Math.min(...targets);
+        const high = Math.max(...targets);
+        lines.push(
+          low === high
+            ? `Sua meta planejada: ${format(low)} kcal por dia.`
+            : `Sua meta planejada variou de ${format(low)} a ${format(high)} kcal por dia.`,
+        );
+      }
+    }
+    lines.push('', '*💧 Água*');
+    const waterDays = snapshot.hydration.filter(
+      (day) => day.volumeMl !== null && day.volumeMl > 0,
     );
-    if (targets.length)
-      lines.splice(
-        lines.length - 2,
-        0,
-        `Metas planejadas nas versões disponíveis: ${number(Math.min(...targets), 'kcal')} a ${number(Math.max(...targets), 'kcal')} por dia (${targets.length} dias). Não são calorias consumidas.`,
-      );
-    if (snapshot.hydration.length) {
-      const total = snapshot.hydration.reduce(
-        (sum, day) => sum + (day.volumeMl ?? 0),
-        0,
-      );
+    if (!waterDays.length) lines.push('Nenhum registro de água nesta semana.');
+    else {
+      const total = waterDays.reduce((sum, day) => sum + day.volumeMl!, 0);
       lines.push(
-        `${number(total, 'ml')} informados em ${snapshot.hydration.length} dias.`,
+        `${liters(total)} em ${plural(waterDays.length, 'dia', 'dias')} — média de ${liters(total / waterDays.length)} por dia.`,
       );
-      const knownGoals = snapshot.hydration.filter(
-        (day) =>
-          day.goalMl !== null &&
-          day.goalMl !== undefined &&
-          day.volumeMl !== null,
+      const knownGoals = waterDays.filter(
+        (day) => day.goalMl !== null && day.goalMl !== undefined,
       );
-      lines.push(
-        knownGoals.length
-          ? `Há meta informada em ${knownGoals.length} dias com volumes; os registros atingem essa referência em ${knownGoals.filter((day) => day.volumeMl! >= day.goalMl!).length} dias. Não avalio os dias sem dados.`
-          : 'Sem meta válida registrada, não vou avaliar cumprimento.',
-      );
-    } else lines.push('Não há volumes informados nesse período.');
+      if (premium && knownGoals.length) {
+        const reached = knownGoals.filter(
+          (day) => day.volumeMl! >= day.goalMl!,
+        ).length;
+        lines.push(
+          reached
+            ? `🎯 Meta de água alcançada em ${reached} de ${plural(knownGoals.length, 'dia', 'dias')} com registro.`
+            : 'A meta de água ainda não apareceu nos dias registrados — um copo a mais por dia já faz diferença.',
+        );
+      }
+    }
     lines.push(
       '',
-      '*🏋️ Atividade*',
-      `${snapshot.confirmedWorkoutReports} relatos explícitos de treino concluído. Treinos prescritos não contam como realizados.`,
+      '*💪 Treinos*',
+      snapshot.confirmedWorkoutReports
+        ? `${plural(snapshot.confirmedWorkoutReports, 'treino concluído', 'treinos concluídos')} que você me contou. Mandou bem!`
+        : 'Nenhum treino concluído me foi contado. Treinou? Me avisa que eu registro!',
     );
-    if (snapshot.weights.length)
+    if (premium && snapshot.weights.length) {
+      const shown =
+        snapshot.weights.length > 1
+          ? [snapshot.weights[0], snapshot.weights[snapshot.weights.length - 1]]
+          : snapshot.weights;
       lines.push(
         '',
         '*📈 Peso registrado*',
-        (snapshot.weights.length > 2
-          ? [snapshot.weights[0], snapshot.weights[snapshot.weights.length - 1]]
-          : snapshot.weights
-        )
-          .map((weight) => `${date(weight.at)}: ${number(weight.kg, 'kg')}`)
-          .join(' · '),
+        shown
+          .map((weight) => `${date(weight.at)}: ${format(weight.kg, 1)} kg`)
+          .join(' → '),
       );
-    if (snapshot.previous?.meals && snapshot.meals)
+    }
+    if (premium && snapshot.previous?.meals && snapshot.meals)
       lines.push(
         '',
-        '*↔️ Registros entre semanas*',
-        `Semana anterior: ${snapshot.previous.meals} refeições (${snapshot.previous.incompleteMeals} incompletas); nesta: ${snapshot.meals} (${snapshot.incompleteMeals} incompletas).`,
-        snapshot.previous.calories !== null && snapshot.calories !== null
-          ? `Calorias estimadas registradas: ${number(snapshot.previous.calories, 'kcal')} antes e ${number(snapshot.calories, 'kcal')} nesta semana. Cobertura diferente não comprova evolução física.`
-          : 'Dados incompletos impedem comparar totais; não avalio adesão pelo silêncio.',
+        '*↔️ Comparado à semana passada*',
+        `${plural(snapshot.previous.meals, 'refeição registrada', 'refeições registradas')} antes, ${format(snapshot.meals)} agora.${snapshot.meals > snapshot.previous.meals ? ' Mais registros, acompanhamento mais certeiro 👏' : ''}`,
       );
+    const empty =
+      !snapshot.meals && !waterDays.length && !snapshot.confirmedWorkoutReports;
+    // Highlight the strongest fact not already shown above; workouts only as a fallback.
+    const day = (value: string) => new Date(`${value}T12:00:00Z`);
+    const waterDates = waterDays
+      .map((entry) => day(entry.date).getTime())
+      .sort((a, b) => a - b);
+    let waterStreak = 0;
+    for (let i = 0, run = 0; i < waterDates.length; i++) {
+      run = i && waterDates[i] - waterDates[i - 1] === 86_400_000 ? run + 1 : 1;
+      waterStreak = Math.max(waterStreak, run);
+    }
+    const bestWater = waterDays.reduce<(typeof waterDays)[number] | null>(
+      (best, entry) =>
+        !best || entry.volumeMl! > best.volumeMl! ? entry : best,
+      null,
+    );
+    const highlight =
+      waterStreak >= 3
+        ? `✨ Destaque: ${format(waterStreak)} dias seguidos registrando sua água 🔥`
+        : mealDays && mealDays >= 4
+          ? `✨ Destaque: você registrou refeições em ${format(mealDays)} dias da semana — constância é o que faz diferença.`
+          : bestWater && waterDays.length >= 2
+            ? `✨ Destaque: seu melhor dia de água foi ${day(bestWater.date).toLocaleDateString('pt-BR', { timeZone: 'UTC', weekday: 'long' })}, com ${liters(bestWater.volumeMl!)}.`
+            : !premium &&
+                snapshot.previous?.meals &&
+                snapshot.meals > snapshot.previous.meals
+              ? `✨ Destaque: ${format(snapshot.meals)} refeições registradas, contra ${format(snapshot.previous.meals)} na semana passada 👏`
+              : snapshot.confirmedWorkoutReports
+                ? `✨ Destaque: ${plural(snapshot.confirmedWorkoutReports, 'treino concluído', 'treinos concluídos')} nesta semana.`
+                : snapshot.meals
+                  ? `✨ Destaque: ${plural(snapshot.meals, 'refeição compartilhada', 'refeições compartilhadas')} para acompanharmos juntos.`
+                  : waterDays.length
+                    ? '✨ Destaque: você acompanhou sua água nesta semana.'
+                    : null;
+    lines.push('');
+    if (highlight) lines.push(highlight);
     lines.push(
-      '',
-      'Ausência de registro não significa falta de cuidado. Na próxima semana, me conte as refeições e os volumes de água quando puder — seguimos sem culpa e sem compensações. 💚',
+      empty
+        ? 'Semana sem registros? Sem problema — ausência de registro não significa falta de cuidado. Na próxima, me manda uma foto do prato ou quanto de água bebeu e eu acompanho com você. 💚'
+        : 'Na próxima semana, continue me mandando suas refeições e sua água — cada registro deixa seu acompanhamento mais certeiro. Sem culpa, um dia de cada vez. 💚',
     );
     return lines.join('\n');
   }

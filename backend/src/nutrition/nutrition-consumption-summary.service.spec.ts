@@ -88,6 +88,26 @@ describe('NutritionConsumptionSummaryService', () => {
       }),
     );
   });
+  it('counts distinct local meal days in the user timezone', async () => {
+    const sunday = new Date('2026-08-23T23:00:00Z'); // Sunday 20h in São Paulo
+    const meal = (id: string, createdAt: string) => ({
+      ...record(id, 100),
+      meal: { userId: 'user', createdAt: new Date(createdAt) },
+    });
+    const s = subject([
+      meal('mon', '2026-08-17T12:00:00Z'),
+      meal('mon-late', '2026-08-18T02:30:00Z'), // still Monday locally
+      meal('wed', '2026-08-19T15:00:00Z'),
+    ]);
+    expect(
+      await s.service.summarize({
+        userId: 'user',
+        period: 'THIS_WEEK',
+        referenceDate: sunday,
+        timezone: 'America/Sao_Paulo',
+      }),
+    ).toMatchObject({ mealCount: 3, mealDays: 2 });
+  });
   it('does not turn missing values into a fabricated complete total', async () => {
     const s = subject([record('a', null), record('b', 200)]);
     expect(

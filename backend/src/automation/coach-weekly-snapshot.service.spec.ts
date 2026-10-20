@@ -32,36 +32,163 @@ describe('Factual weekly rendering and Sunday cutoff', () => {
     weights: [],
     targets: [{ date: '2026-08-16', planId: 'old', calories: 1800 }],
   };
+  const full: CoachWeeklySnapshot = {
+    ...snapshot,
+    meals: 14,
+    incompleteMeals: 0,
+    mealDays: 6,
+    calories: 12900,
+    protein: 600,
+    carbs: 1500,
+    fat: 420,
+    hydration: [
+      { date: '2026-08-14', volumeMl: 2500, goalMl: 2500 },
+      { date: '2026-08-15', volumeMl: 1500, goalMl: 2500 },
+      { date: '2026-08-16', volumeMl: 2000, goalMl: null },
+    ],
+    confirmedWorkoutReports: 3,
+    weights: [
+      { at: '2026-08-10T11:00:00Z', kg: 72.4 },
+      { at: '2026-08-13T11:00:00Z', kg: 72.1 },
+      { at: '2026-08-16T11:00:00Z', kg: 71.9 },
+    ],
+    previous: {
+      meals: 10,
+      incompleteMeals: 2,
+      calories: 9000,
+      protein: null,
+      carbs: null,
+      fat: null,
+    },
+    targets: Array.from({ length: 7 }, (_, i) => ({
+      date: `2026-08-1${i}`,
+      planId: 'p1',
+      calories: 1800,
+    })),
+  };
   it('keeps Basic brief and Premium detailed within the normal WhatsApp publication size', () => {
-    const input = {
-      ...snapshot,
-      name: 'Teste'.repeat(1000),
-      previous: {
-        meals: 3,
-        incompleteMeals: 1,
-        calories: null,
-        protein: null,
-        carbs: null,
-        fat: null,
-      },
-    };
+    const input = { ...full, name: 'Teste'.repeat(1000) };
     const basic = renderer.render(input, 'BASIC');
     const premium = renderer.render(input, 'PREMIUM');
     expect(basic.length).toBeLessThanOrEqual(4000);
     expect(premium.length).toBeLessThanOrEqual(4000);
-    expect(basic).not.toContain('Proteínas:');
-    expect(premium).toContain('Proteínas:');
-    expect(premium).toContain('Dados incompletos impedem comparar totais');
-    expect(basic).not.toMatch(/fracasso|pulou|emagreceu|compensar/iu);
+    expect(basic).not.toContain('Proteínas');
+    expect(basic).not.toContain('meta planejada');
+    expect(basic).not.toContain('Peso');
+    expect(premium).toContain('Proteínas');
+    expect(premium).toContain('Comparado à semana passada');
+    for (const text of [basic, premium])
+      expect(text).not.toMatch(
+        /fracasso|pulou|emagreceu|engordou|compensar|falhou|meta atingida/iu,
+      );
+  });
+  it('shows daily averages instead of a weekly total next to a daily target', () => {
+    const premium = renderer.render(full);
+    expect(premium).toContain(
+      '~2.150 kcal por dia, em média, nos 6 dias com registro',
+    );
+    expect(premium).toContain('Proteínas 100 g · carboidratos 250 g');
+    expect(premium).not.toContain('12.900');
+    expect(renderer.render(full, 'BASIC')).toContain('~2.150 kcal por dia');
+    expect(renderer.render({ ...full, mealDays: undefined })).toContain(
+      '~12.900 kcal no total da semana',
+    );
+  });
+  it('collapses an unchanged target range into a single daily target', () => {
+    const premium = renderer.render(full);
+    expect(premium).toContain('Sua meta planejada: 1.800 kcal por dia.');
+    expect(premium).not.toContain('1.800 kcal a 1.800');
+    expect(
+      renderer.render({
+        ...full,
+        targets: [
+          { date: '2026-08-15', planId: 'a', calories: 1800 },
+          { date: '2026-08-16', planId: 'b', calories: 2000 },
+        ],
+      }),
+    ).toContain('variou de 1.800 a 2.000 kcal por dia');
+  });
+  it('starts with a capital letter when the user has no name', () => {
+    for (const plan of ['BASIC', 'PREMIUM'])
+      expect(renderer.render({ ...full, name: null }, plan)).toMatch(
+        /^Oi! Chegou seu resumo da semana/u,
+      );
+  });
+  it('uses singular and plural correctly', () => {
+    const one = renderer.render({
+      ...full,
+      meals: 1,
+      mealDays: 1,
+      confirmedWorkoutReports: 1,
+      hydration: [{ date: '2026-08-16', volumeMl: 1300 }],
+    });
+    expect(one).toContain('1 treino concluído que você me contou');
+    expect(one).toContain('Você registrou 1 refeição 📸');
+    expect(one).toContain('1,3 L em 1 dia');
+    expect(one).not.toMatch(/\b1 (relatos|treinos|refeições|dias)\b/u);
+  });
+  it('never prints robotic zero counts', () => {
+    const empty = {
+      ...snapshot,
+      name: null,
+      meals: 0,
+      incompleteMeals: 0,
+      hydration: [],
+      confirmedWorkoutReports: 0,
+      targets: [],
+    };
+    for (const plan of ['BASIC', 'PREMIUM']) {
+      const text = renderer.render(empty, plan);
+      expect(text).not.toMatch(/(^|\s)0 /u);
+      expect(text).toContain('Nenhum treino concluído me foi contado');
+    }
+    expect(renderer.render(full)).not.toContain('incompletos');
+  });
+  it('does not print estimate disclaimers when nothing was estimated', () => {
+    const text = renderer.render({
+      ...snapshot,
+      meals: 0,
+      incompleteMeals: 0,
+      targets: [],
+    });
+    expect(text).not.toMatch(/estimativa|estimar/iu);
+  });
+  it('keeps the Premium tone free of legal-report disclaimers', () => {
+    const premium = renderer.render(full);
+    expect(premium).not.toMatch(
+      /Não avalio|não comprova|não contam como realizados|não o consumo total comprovado|Não são calorias consumidas|não vou avaliar/iu,
+    );
+    expect(premium.match(/sem culpa/giu) ?? []).toHaveLength(1);
+  });
+  it('explains incomplete nutrition in one sentence instead of per-field placeholders', () => {
+    const premium = renderer.render(snapshot);
+    expect(premium).toContain(
+      'Em uma delas faltaram detalhes para estimar calorias e macros, então não vou chutar números.',
+    );
+    expect(premium).not.toContain('dados incompletos');
+    expect(premium).not.toContain('Proteínas');
+    const basic = renderer.render({ ...snapshot, incompleteMeals: 2 }, 'BASIC');
+    expect(basic).toContain(
+      'Em 2 delas faltaram detalhes para estimar calorias,',
+    );
+    expect(basic).not.toContain('macros');
+  });
+  it('shows water in liters with a daily average and counts goal days only where a goal exists', () => {
+    const premium = renderer.render(full);
+    expect(premium).toContain('6 L em 3 dias — média de 2 L por dia.');
+    expect(premium).toContain(
+      '🎯 Meta de água alcançada em 1 de 2 dias com registro.',
+    );
+    expect(premium).not.toMatch(/\d ml/u);
+    expect(renderer.render(full, 'BASIC')).not.toContain('🎯');
   });
   it('keeps actual partial coverage and separates planned targets from observed intake', () => {
     const answer = renderer.render(snapshot);
-    expect(answer).toContain('2 refeições; 1 com dados incompletos');
-    expect(answer).toContain('Calorias: dados incompletos');
-    expect(answer).toContain('1.300 ml');
-    expect(answer).toContain('1 relatos explícitos');
-    expect(answer).toContain('Metas planejadas');
-    expect(answer).not.toMatch(/meta atingida|emagreceu|falhou|pulou/iu);
+    expect(answer).toContain('Você registrou 2 refeições');
+    expect(answer).toContain('1,3 L em 1 dia');
+    expect(answer).toContain('1 treino concluído que você me contou');
+    expect(answer).toContain('Sua meta planejada: 1.800 kcal por dia.');
+    expect(answer).not.toMatch(/kcal por dia, em média/u);
   });
   it('does not turn an empty week into failed adherence or positive achievements', () => {
     const answer = renderer.render({
@@ -73,10 +200,59 @@ describe('Factual weekly rendering and Sunday cutoff', () => {
       targets: [],
     });
     expect(answer).toContain(
-      'Ausência de registro não significa falta de cuidado',
+      'ausência de registro não significa falta de cuidado',
     );
-    expect(answer).toContain('Não há volumes informados');
+    expect(answer).toContain('não quer dizer que você deixou de comer');
+    expect(answer).toContain('Nenhum registro de água nesta semana');
+    expect(answer).not.toContain('Destaque');
     expect(answer).not.toContain('1.800');
+  });
+  it('shows weight only as recorded values without interpreting the change', () => {
+    const premium = renderer.render(full);
+    expect(premium).toContain('10/08: 72,4 kg → 16/08: 71,9 kg');
+    expect(premium).not.toContain('72,1');
+  });
+  describe('weekly highlight', () => {
+    const highlight = (text: string) =>
+      text.split('\n').find((line) => line.startsWith('✨'));
+    const scattered = [
+      { date: '2026-08-13', volumeMl: 1800 },
+      { date: '2026-08-15', volumeMl: 3000 },
+    ];
+    it('prefers an unordered water streak over repeating workouts', () => {
+      const text = renderer.render({
+        ...full,
+        hydration: [...full.hydration].reverse(),
+      });
+      expect(highlight(text)).toBe(
+        '✨ Destaque: 3 dias seguidos registrando sua água 🔥',
+      );
+    });
+    it('uses meal consistency when there is no water streak', () => {
+      expect(
+        highlight(renderer.render({ ...full, hydration: scattered })),
+      ).toContain('registrou refeições em 6 dias da semana');
+    });
+    it('names the best water day when nothing stronger exists', () => {
+      expect(
+        highlight(
+          renderer.render({ ...full, mealDays: 2, hydration: scattered }),
+        ),
+      ).toBe('✨ Destaque: seu melhor dia de água foi sábado, com 3 L.');
+    });
+    it('celebrates more meals than last week only on Basic, where it is not shown elsewhere', () => {
+      const input = { ...full, mealDays: 2, hydration: [] };
+      expect(highlight(renderer.render(input, 'BASIC'))).toBe(
+        '✨ Destaque: 14 refeições registradas, contra 10 na semana passada 👏',
+      );
+      expect(highlight(renderer.render(input))).toContain('3 treinos');
+    });
+    it('falls back to workouts only when no better highlight exists', () => {
+      expect(highlight(renderer.render(snapshot))).toBe(
+        '✨ Destaque: 1 treino concluído nesta semana.',
+      );
+      expect(highlight(renderer.render(full))).not.toContain('treino');
+    });
   });
   const clock = new CoachProactiveSchedulePolicy();
   it('sends after local Sunday 20h and catches up on Monday without changing the weekly cutoff', () => {

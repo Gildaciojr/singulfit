@@ -12,6 +12,8 @@ export interface NutritionConsumptionSummary {
   readonly mealCount: number;
   readonly incompleteMealCount?: number;
   readonly knownCalories?: number;
+  /** Distinct local dates with at least one counted meal. */
+  readonly mealDays?: number;
   readonly periodStart: Date;
   readonly periodEnd: Date;
 }
@@ -189,6 +191,13 @@ export class NutritionConsumptionSummaryService {
           (field) => meal[field as 'totalCalories'] === null,
         ),
       ).length,
+      mealDays: new Set(
+        meals.map((meal) =>
+          new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(
+            meal.meal.intakeRecords?.[0]?.occurredAt ?? meal.meal.createdAt,
+          ),
+        ),
+      ).size,
       knownCalories: meals.reduce(
         (total, meal) => total + (meal.totalCalories?.toNumber() ?? 0),
         0,
