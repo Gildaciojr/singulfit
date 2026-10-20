@@ -60,3 +60,5 @@ Thumbs.db
 
 # Backup Bundle
 *.bundle
+# Instruções locais do Claude (não versionar; repo público)
+/CLAUDE.md
