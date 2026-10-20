@@ -9,6 +9,10 @@ import { MessagesService } from '../whatsapp/messages.service';
 import { EvolutionGateway } from './evolution.gateway';
 import { EvolutionWebhookService } from './evolution-webhook.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  UNSUPPORTED_MESSAGE_REPLY,
+  UNSUPPORTED_MESSAGE_SOURCE,
+} from './unsupported-message.policy';
 
 describe('EvolutionWebhookService', () => {
   function createSubject(options?: {
@@ -78,10 +82,24 @@ describe('EvolutionWebhookService', () => {
           id: 'inbound-event-id',
         }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
+      scheduledMessage: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'scheduled-id' }),
+      },
+      automationRule: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: 'daily-coach-rule', enabled: true }),
+      },
+      userAutomationPreference: { upsert: jest.fn().mockResolvedValue({}) },
     };
     const prisma = {
       evolutionInboundEvent: { findUnique: jest.fn().mockResolvedValue(null) },
       mediaFile: { findUnique: jest.fn().mockResolvedValue(null) },
+      conversation: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'conversation-id' }),
+      },
       $transaction: jest.fn(
         (operation: (client: typeof transaction) => unknown) =>
           operation(transaction),
@@ -113,6 +131,7 @@ describe('EvolutionWebhookService', () => {
       mediaService,
       eventBus,
       transaction,
+      prisma,
     };
   }
 
@@ -544,5 +563,148 @@ describe('EvolutionWebhookService', () => {
       reason: 'MESSAGE_IGNORED',
     });
     expect(subject.usersService.findByWhatsAppPhone).not.toHaveBeenCalled();
+  });
+
+  describe('unsupported message types', () => {
+    const unsupportedResult = {
+      received: true,
+      processed: false,
+      reason: 'UNSUPPORTED_MESSAGE_TYPE',
+    };
+
+    it.each([
+      ['STICKER', { stickerMessage: { url: 'https://x/sticker.webp' } }],
+      ['LOCATION', { locationMessage: { degreesLatitude: -23.5 } }],
+      ['LOCATION', { liveLocationMessage: { degreesLatitude: -23.5 } }],
+      ['CONTACT', { contactMessage: { displayName: 'Fulano' } }],
+      ['CONTACT', { contactsArrayMessage: { contacts: [] } }],
+      ['POLL', { pollCreationMessageV3: { name: 'Enquete' } }],
+      ['VIDEO', { videoMessage: { url: 'https://x/video.mp4' } }],
+      [
+        'STICKER',
+        { ephemeralMessage: { message: { stickerMessage: { url: 'x' } } } },
+      ],
+    ] as const)(
+      'answers a %s once with a polite fixed text instead of dropping it',
+      async (kind, message) => {
+        const subject = createSubject();
+
+        await expect(process(subject.service, message)).resolves.toEqual(
+          unsupportedResult,
+        );
+
+        expect(subject.messagesService.createInbound).not.toHaveBeenCalled();
+        expect(
+          subject.transaction.scheduledMessage.create,
+        ).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            userId: 'user-id',
+            conversationId: 'conversation-id',
+            automationRuleId: 'daily-coach-rule',
+            content: UNSUPPORTED_MESSAGE_REPLY,
+            context: {
+              source: UNSUPPORTED_MESSAGE_SOURCE,
+              unsupportedKind: kind,
+              unsupportedInstanceName: 'singulfit',
+              unsupportedExternalMessageId: 'wamid-test',
+            },
+          }),
+        });
+        expect(subject.eventBus.publish).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eventType: 'AUTOMATION_TRIGGERED',
+            aggregateType: 'SCHEDULED_MESSAGE',
+            aggregateId: 'scheduled-id',
+          }),
+          subject.transaction,
+        );
+      },
+    );
+
+    it('does not answer again for a retried event or within the cooldown', async () => {
+      const subject = createSubject();
+      subject.transaction.scheduledMessage.findFirst.mockResolvedValue({
+        id: 'previous-notice',
+      });
+
+      await expect(
+        process(subject.service, { stickerMessage: {} }),
+      ).resolves.toEqual(unsupportedResult);
+
+      expect(
+        subject.transaction.scheduledMessage.findFirst,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: 'user-id',
+            conversationId: 'conversation-id',
+            OR: [
+              {
+                context: {
+                  path: ['unsupportedExternalMessageId'],
+                  equals: 'wamid-test',
+                },
+              },
+              { createdAt: { gte: expect.any(Date) } },
+            ],
+          }),
+        }),
+      );
+      expect(
+        subject.transaction.scheduledMessage.create,
+      ).not.toHaveBeenCalled();
+      expect(subject.eventBus.publish).not.toHaveBeenCalled();
+    });
+
+    it('logs a reaction without answering it', async () => {
+      const subject = createSubject();
+
+      await expect(
+        process(subject.service, {
+          reactionMessage: { text: '👍', key: { id: 'coach-msg' } },
+        }),
+      ).resolves.toEqual(unsupportedResult);
+
+      expect(subject.prisma.$transaction).not.toHaveBeenCalled();
+      expect(subject.messagesService.createInbound).not.toHaveBeenCalled();
+    });
+
+    it('stays silent for protocol payloads such as edits and deletes', async () => {
+      const subject = createSubject();
+
+      await expect(
+        process(subject.service, { protocolMessage: { type: 0 } }),
+      ).resolves.toEqual({
+        received: true,
+        processed: false,
+        reason: 'MESSAGE_IGNORED',
+      });
+      expect(subject.usersService.findByWhatsAppPhone).not.toHaveBeenCalled();
+      expect(subject.prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('never answers its own or group stickers, nor unknown numbers', async () => {
+      const own = createSubject();
+      const ownPayload = webhook({ stickerMessage: {} });
+      ownPayload.data.key.fromMe = true;
+      await own.service.processQueuedEntry('singulfit', ownPayload.data);
+
+      const group = createSubject();
+      const groupPayload = webhook({ stickerMessage: {} });
+      groupPayload.data.key.remoteJid = '120363000000000000@g.us';
+      await group.service.processQueuedEntry('singulfit', groupPayload.data);
+
+      const unknown = createSubject({ userFound: false });
+      await expect(
+        process(unknown.service, { stickerMessage: {} }),
+      ).resolves.toEqual({
+        received: true,
+        processed: false,
+        reason: 'USER_NOT_FOUND',
+      });
+
+      for (const subject of [own, group, unknown])
+        expect(subject.prisma.$transaction).not.toHaveBeenCalled();
+    });
   });
 });

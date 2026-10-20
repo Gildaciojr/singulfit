@@ -21,6 +21,7 @@ import {
   SubscriptionStatus,
 } from '@prisma/client';
 import { AUDIO_UNAVAILABLE_SOURCE } from '../audio/audio-notice.constants';
+import { UNSUPPORTED_MESSAGE_SOURCE } from '../evolution/unsupported-message.policy';
 import { EvolutionGateway } from '../evolution/evolution.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -784,6 +785,33 @@ export class AutomationService {
             select: { id: true },
           }));
 
+        const requestedUnsupportedMessageNotice =
+          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          current.context !== null &&
+          typeof current.context === 'object' &&
+          !Array.isArray(current.context) &&
+          current.context.source === UNSUPPORTED_MESSAGE_SOURCE &&
+          typeof current.context.unsupportedInstanceName === 'string' &&
+          typeof current.context.unsupportedExternalMessageId === 'string' &&
+          !!current.conversationId &&
+          !!(await transaction.conversation.findFirst({
+            where: {
+              id: current.conversationId,
+              userId: current.userId,
+              status: 'ACTIVE',
+            },
+            select: { id: true },
+          })) &&
+          !!(await transaction.evolutionInboundEvent.findUnique({
+            where: {
+              instanceName_externalMessageId: {
+                instanceName: current.context.unsupportedInstanceName,
+                externalMessageId: current.context.unsupportedExternalMessageId,
+              },
+            },
+            select: { id: true },
+          }));
+
         if (
           !current.user.isActive ||
           !current.automationRule.enabled ||
@@ -793,6 +821,7 @@ export class AutomationService {
             !requestedResponse &&
             !requestedAudioClarification &&
             !requestedAudioUnavailableNotice &&
+            !requestedUnsupportedMessageNotice &&
             !this.isRuleEnabled(
               current.automationRule.code as AutomationRuleCode,
               preferences,

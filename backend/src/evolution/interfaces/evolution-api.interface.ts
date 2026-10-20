@@ -38,6 +38,7 @@ export interface EvolutionWebhookResult {
     | 'INSTANCE_MISMATCH'
     | 'MESSAGE_IGNORED'
     | 'USER_NOT_FOUND'
+    | 'UNSUPPORTED_MESSAGE_TYPE'
     | 'QUEUED';
   messageId?: string;
   mediaFileId?: string;

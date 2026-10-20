@@ -30,6 +30,14 @@ import {
   EvolutionInboundMessage,
   EvolutionWebhookResult,
 } from './interfaces/evolution-api.interface';
+import {
+  UNSUPPORTED_MESSAGE_COOLDOWN_MS,
+  UNSUPPORTED_MESSAGE_REPLY,
+  UNSUPPORTED_MESSAGE_SOURCE,
+  UnsupportedMessageKind,
+  unsupportedMessageKind,
+  unsupportedMessageNeedsReply,
+} from './unsupported-message.policy';
 
 @Injectable()
 export class EvolutionWebhookService {
@@ -345,6 +353,11 @@ export class EvolutionWebhookService {
       })}`,
     );
 
+    if (!inboundMessage) {
+      const unsupported = this.parseUnsupportedMessage(instanceName, entry);
+      if (unsupported) return this.answerUnsupportedMessage(unsupported);
+    }
+
     if (
       !inboundMessage ||
       inboundMessage.fromMe ||
@@ -593,6 +606,147 @@ export class EvolutionWebhookService {
       replyToExternalMessageId: this.replyToExternalMessageId(entry),
       ...parsedContent,
     };
+  }
+
+  /** A user message of a type we cannot process yet (sticker, location, ...), never fromMe or group. */
+  private parseUnsupportedMessage(
+    instanceName: string,
+    entry: unknown,
+  ): {
+    instanceName: string;
+    remoteJid: string;
+    externalMessageId: string;
+    kind: UnsupportedMessageKind;
+  } | null {
+    const record = this.asRecord(entry);
+    const key = this.asRecord(record?.key);
+    const remoteJid = this.optionalString(key?.remoteJid);
+    const externalMessageId = this.optionalString(key?.id);
+    const message = this.unwrapMessage(record?.message);
+    if (
+      !remoteJid ||
+      !externalMessageId ||
+      key?.fromMe === true ||
+      remoteJid.endsWith('@g.us') ||
+      !message
+    )
+      return null;
+    const kind = unsupportedMessageKind(message);
+    return kind ? { instanceName, remoteJid, externalMessageId, kind } : null;
+  }
+
+  /** Answers once with a fixed text instead of dropping the message in silence.
+   * Creates no Message, AI job, usage or provider call; delivery goes through the
+   * automation queue like the audio-unavailable notice. */
+  private async answerUnsupportedMessage(input: {
+    instanceName: string;
+    remoteJid: string;
+    externalMessageId: string;
+    kind: UnsupportedMessageKind;
+  }): Promise<EvolutionWebhookResult> {
+    const conversation = await this.conversationsService.findActiveByRemoteJid(
+      input.remoteJid,
+    );
+    const phoneNumber = phoneFromRemoteJid(input.remoteJid);
+    const user =
+      conversation?.user ??
+      (phoneNumber
+        ? await this.usersService.findByWhatsAppPhone(phoneNumber)
+        : null);
+    this.logger.log(
+      `Evolution inbound unsupported message: ${JSON.stringify({
+        kind: input.kind,
+        externalMessageId: input.externalMessageId,
+        userId: user?.id,
+      })}`,
+    );
+    if (!user)
+      return { received: true, processed: false, reason: 'USER_NOT_FOUND' };
+    const ignored = {
+      received: true as const,
+      processed: false,
+      reason: 'UNSUPPORTED_MESSAGE_TYPE' as const,
+    };
+    if (!unsupportedMessageNeedsReply(input.kind)) return ignored;
+    const conversationId =
+      conversation?.id ??
+      (
+        await this.prisma.conversation.findFirst({
+          where: { userId: user.id, status: 'ACTIVE' },
+          select: { id: true },
+        })
+      )?.id;
+    if (!conversationId) return ignored;
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw`
+        WITH advisory_lock AS (
+          SELECT pg_advisory_xact_lock(hashtext(${`unsupported-message:${conversationId}`}))
+        )
+        SELECT true AS "locked"
+        FROM advisory_lock
+      `;
+      const existing = await transaction.scheduledMessage.findFirst({
+        where: {
+          userId: user.id,
+          conversationId,
+          context: { path: ['source'], equals: UNSUPPORTED_MESSAGE_SOURCE },
+          OR: [
+            {
+              context: {
+                path: ['unsupportedExternalMessageId'],
+                equals: input.externalMessageId,
+              },
+            },
+            {
+              createdAt: {
+                gte: new Date(Date.now() - UNSUPPORTED_MESSAGE_COOLDOWN_MS),
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      if (existing) return;
+      const rule = await transaction.automationRule.findUnique({
+        where: { code: 'DAILY_COACH' },
+      });
+      if (!rule?.enabled)
+        throw new Error('Unsupported message automation unavailable');
+      await transaction.userAutomationPreference.upsert({
+        where: { userId: user.id },
+        update: {},
+        create: { userId: user.id },
+      });
+      const scheduled = await transaction.scheduledMessage.create({
+        data: {
+          userId: user.id,
+          conversationId,
+          automationRuleId: rule.id,
+          scheduledFor: new Date(),
+          content: UNSUPPORTED_MESSAGE_REPLY,
+          context: {
+            source: UNSUPPORTED_MESSAGE_SOURCE,
+            unsupportedKind: input.kind,
+            unsupportedInstanceName: input.instanceName,
+            unsupportedExternalMessageId: input.externalMessageId,
+          },
+        },
+      });
+      await this.eventBus.publish(
+        {
+          eventType: INTERNAL_EVENT.AUTOMATION_TRIGGERED,
+          aggregateType: 'SCHEDULED_MESSAGE',
+          aggregateId: scheduled.id,
+          payload: {
+            scheduledMessageId: scheduled.id,
+            userId: user.id,
+            automationRuleId: rule.id,
+          },
+        },
+        transaction,
+      );
+    });
+    return ignored;
   }
 
   private replyToExternalMessageId(

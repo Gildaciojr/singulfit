@@ -5,6 +5,7 @@ import {
   SubscriptionStatus,
 } from '@prisma/client';
 import { AUDIO_UNAVAILABLE_SOURCE } from '../audio/audio-notice.constants';
+import { UNSUPPORTED_MESSAGE_SOURCE } from '../evolution/unsupported-message.policy';
 import { EvolutionGateway } from '../evolution/evolution.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -102,6 +103,9 @@ describe('AutomationService', () => {
       $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       conversation: {
         findFirst: jest.fn().mockResolvedValue({ id: 'conversation-id' }),
+      },
+      evolutionInboundEvent: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'inbound-event-id' }),
       },
       scheduledMessage: {
         upsert: jest.fn().mockResolvedValue(scheduledMessage),
@@ -856,6 +860,68 @@ describe('AutomationService', () => {
       );
       // Any recorded water is no longer enough to silence the reminder.
       expect(ledger.water).not.toHaveBeenCalled();
+      expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
+    },
+  );
+
+  it.each([
+    [
+      'sends',
+      { id: 'inbound-event-id' },
+      { id: 'conversation-id' },
+      ScheduledMessageStatus.SENT,
+      1,
+    ],
+    [
+      'cancels without the inbound event',
+      null,
+      { id: 'conversation-id' },
+      ScheduledMessageStatus.CANCELED,
+      0,
+    ],
+    [
+      'cancels for a conversation the user does not own',
+      { id: 'inbound-event-id' },
+      null,
+      ScheduledMessageStatus.CANCELED,
+      0,
+    ],
+  ] as const)(
+    '%s the unsupported-message reply with reminders off',
+    async (_name, event, conversation, status, sends) => {
+      const subject = createSubject({
+        dailyCoach: true,
+        outreach: true,
+        outreachSource: UNSUPPORTED_MESSAGE_SOURCE,
+        remindersEnabled: false,
+      });
+      Object.assign(subject.scheduledMessage.context, {
+        unsupportedInstanceName: 'singulfit',
+        unsupportedExternalMessageId: 'wamid-sticker',
+      });
+      subject.transaction.evolutionInboundEvent.findUnique.mockResolvedValue(
+        event,
+      );
+      subject.transaction.conversation.findFirst.mockResolvedValue(
+        conversation,
+      );
+
+      await expect(
+        subject.service.sendScheduledMessage(
+          'scheduled-id',
+          new Date('2026-06-10T13:00:00.000Z'),
+        ),
+      ).resolves.toEqual(expect.objectContaining({ status }));
+
+      expect(subject.transaction.conversation.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: 'conversation-id',
+            userId: 'user-id',
+            status: 'ACTIVE',
+          },
+        }),
+      );
       expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
     },
   );
