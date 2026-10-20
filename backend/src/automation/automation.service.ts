@@ -20,6 +20,7 @@ import {
   ScheduledMessageStatus,
   SubscriptionStatus,
 } from '@prisma/client';
+import { AUDIO_UNAVAILABLE_SOURCE } from '../audio/audio-notice.constants';
 import { EvolutionGateway } from '../evolution/evolution.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -764,6 +765,25 @@ export class AutomationService {
             select: { id: true },
           }));
 
+        const requestedAudioUnavailableNotice =
+          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          current.context !== null &&
+          typeof current.context === 'object' &&
+          !Array.isArray(current.context) &&
+          current.context.source === AUDIO_UNAVAILABLE_SOURCE &&
+          typeof current.context.audioSourceMessageId === 'string' &&
+          !!current.conversationId &&
+          !!(await transaction.message.findFirst({
+            where: {
+              id: current.context.audioSourceMessageId,
+              conversationId: current.conversationId,
+              direction: 'INBOUND',
+              type: 'AUDIO',
+              conversation: { userId: current.userId, status: 'ACTIVE' },
+            },
+            select: { id: true },
+          }));
+
         if (
           !current.user.isActive ||
           !current.automationRule.enabled ||
@@ -772,6 +792,7 @@ export class AutomationService {
           (!subscriptionLifecycleNotice &&
             !requestedResponse &&
             !requestedAudioClarification &&
+            !requestedAudioUnavailableNotice &&
             !this.isRuleEnabled(
               current.automationRule.code as AutomationRuleCode,
               preferences,

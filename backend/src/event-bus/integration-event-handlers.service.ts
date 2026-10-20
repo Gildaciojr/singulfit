@@ -215,8 +215,11 @@ export class IntegrationEventHandlersService implements OnModuleInit {
     if (
       mediaType === MediaType.AUDIO &&
       !this.audioConversation?.isEnabledForUser(userId)
-    )
+    ) {
+      // Access is enforced again when the notice is dispatched.
+      await this.audioConversation?.notifyUnavailable({ userId, messageId });
       return;
+    }
     if (
       !(await this.subscriptionLifecycle.authorizeOrNotify(
         userId,

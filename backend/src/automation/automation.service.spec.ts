@@ -4,6 +4,7 @@ import {
   ScheduledMessageStatus,
   SubscriptionStatus,
 } from '@prisma/client';
+import { AUDIO_UNAVAILABLE_SOURCE } from '../audio/audio-notice.constants';
 import { EvolutionGateway } from '../evolution/evolution.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -783,6 +784,45 @@ describe('AutomationService', () => {
       }),
     );
   });
+
+  it.each([
+    ['sends', { id: 'audio-message-id' }, ScheduledMessageStatus.SENT, 1],
+    ['cancels', null, ScheduledMessageStatus.CANCELED, 0],
+  ] as const)(
+    '%s the audio-unavailable reply with reminders off depending on an owned inbound AUDIO',
+    async (_name, source, status, sends) => {
+      const subject = createSubject({
+        dailyCoach: true,
+        outreach: true,
+        outreachSource: AUDIO_UNAVAILABLE_SOURCE,
+        remindersEnabled: false,
+      });
+      Object.assign(subject.scheduledMessage.context, {
+        audioSourceMessageId: 'audio-message-id',
+      });
+      subject.transaction.message.findFirst.mockResolvedValue(source);
+
+      await expect(
+        subject.service.sendScheduledMessage(
+          'scheduled-id',
+          new Date('2026-06-10T13:00:00.000Z'),
+        ),
+      ).resolves.toEqual(expect.objectContaining({ status }));
+
+      expect(subject.transaction.message.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: 'audio-message-id',
+            conversationId: 'conversation-id',
+            direction: 'INBOUND',
+            type: 'AUDIO',
+            conversation: { userId: 'user-id', status: 'ACTIVE' },
+          }),
+        }),
+      );
+      expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
+    },
+  );
 
   it('cancels a stale renewal reminder after a new billing period is active', async () => {
     const subject = createSubject({

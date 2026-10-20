@@ -167,12 +167,13 @@ describe('IntegrationEventHandlersService', () => {
       else await expect(result).resolves.toBeUndefined();
     },
   );
-  it('disabled AUDIO preserves the previous ignored-media behavior before subscription notifications', async () => {
+  it('disabled AUDIO answers through the unavailable notice, never transcription or subscription notifications', async () => {
     const registry = new EventHandlerRegistry();
     const lifecycle = subscriptionLifecycle();
     const audio = {
       isEnabledForUser: jest.fn().mockReturnValue(false),
       process: jest.fn(),
+      notifyUnavailable: jest.fn().mockResolvedValue(undefined),
     };
     const nutrition = {
       createMealFromMedia: jest.fn().mockResolvedValue({
@@ -213,6 +214,12 @@ describe('IntegrationEventHandlersService', () => {
     await handler(event);
     expect(audio.isEnabledForUser).toHaveBeenCalledWith('user-id');
     expect(audio.process).not.toHaveBeenCalled();
+    // Replays reach the service, which owns per-message idempotency.
+    expect(audio.notifyUnavailable).toHaveBeenCalledTimes(2);
+    expect(audio.notifyUnavailable).toHaveBeenCalledWith({
+      userId: 'user-id',
+      messageId: 'message-id',
+    });
     expect(lifecycle.authorizeOrNotify).not.toHaveBeenCalled();
     expect(nutrition.createMealFromMedia).not.toHaveBeenCalled();
     await handler(
@@ -225,6 +232,7 @@ describe('IntegrationEventHandlersService', () => {
     );
     expect(audio.isEnabledForUser).toHaveBeenCalledTimes(2);
     expect(audio.process).not.toHaveBeenCalled();
+    expect(audio.notifyUnavailable).toHaveBeenCalledTimes(2);
     expect(lifecycle.authorizeOrNotify).toHaveBeenCalledTimes(1);
     expect(nutrition.createMealFromMedia).toHaveBeenCalledTimes(1);
     expect(vision.analyzeMeal).toHaveBeenCalledWith('meal-id', 'user-id');

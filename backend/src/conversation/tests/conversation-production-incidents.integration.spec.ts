@@ -4,6 +4,7 @@ import { CoachWeeklySnapshotService } from '../../automation/coach-weekly-snapsh
 import { NutritionConsumptionSummaryService } from '../../nutrition/nutrition-consumption-summary.service';
 import { BadGatewayException, BadRequestException } from '@nestjs/common';
 import { AudioConversationService } from '../../audio/audio-conversation.service';
+import { AUDIO_UNAVAILABLE_SOURCE } from '../../audio/audio-notice.constants';
 import {
   AudioTranscriptionGateway,
   AudioTranscriptionError,
@@ -1124,7 +1125,7 @@ integration(
       'GLOBAL_FLAG_NON_STRING',
       'GLOBAL_ALLOWLIST_INVALID',
     ])(
-      'audio rollout %s ignores original AUDIO and replay without jobs, calls or clarification',
+      'audio rollout %s answers original AUDIO and replay with one notice, without jobs, calls or clarification',
       async (scenario) => {
         switch (scenario) {
           case 'DEFAULT_OFF':
@@ -1212,9 +1213,25 @@ integration(
             where: { name: 'whatsapp_audio_transcription' },
           }),
         ).toBe(prompts);
+        // Off answers once with the fixed text notice, never a transcription clarification.
         expect(await db.scheduledMessage.count({ where: { userId } })).toBe(
-          scheduled,
+          scheduled + 1,
         );
+        const notices = await db.scheduledMessage.findMany({
+          where: {
+            userId,
+            context: {
+              path: ['audioSourceMessageId'],
+              equals: queued.source.id,
+            },
+          },
+        });
+        expect(notices).toHaveLength(1);
+        expect(notices[0].context).toEqual({
+          source: AUDIO_UNAVAILABLE_SOURCE,
+          audioSourceMessageId: queued.source.id,
+        });
+        expect(notices[0].content).toContain('Ainda não consigo ouvir áudios');
         expect(
           await db.message.count({
             where: {
