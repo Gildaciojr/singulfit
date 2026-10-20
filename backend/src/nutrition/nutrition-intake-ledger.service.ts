@@ -406,9 +406,16 @@ export class NutritionIntakeLedgerService {
     };
   }
 
-  async water(userId: string, at: Date, timezone?: string | null) {
+  async water(
+    userId: string,
+    at: Date,
+    timezone?: string | null,
+    // A caller's open transaction sees its own uncommitted receipt.
+    client: Pick<Prisma.TransactionClient, 'nutritionIntakeRecord'> = this
+      .prisma,
+  ) {
     const range = this.clock.localDayRange(at, timezone);
-    const records = await this.prisma.nutritionIntakeRecord.findMany({
+    const records = await client.nutritionIntakeRecord.findMany({
       where: {
         userId,
         OR: [{ voidedAt: null }, { voidedAt: { gt: at } }],
@@ -425,8 +432,13 @@ export class NutritionIntakeLedgerService {
     };
   }
 
-  async goal(userId: string, at: Date) {
-    return this.prisma.nutritionIntakeRecord.findFirst({
+  async goal(
+    userId: string,
+    at: Date,
+    client: Pick<Prisma.TransactionClient, 'nutritionIntakeRecord'> = this
+      .prisma,
+  ) {
+    return client.nutritionIntakeRecord.findFirst({
       where: {
         userId,
         kind: 'WATER_GOAL',

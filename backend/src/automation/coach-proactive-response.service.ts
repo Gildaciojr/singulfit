@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   CoachMessageType,
   CoachProfileAcquisitionCycleStatus,
@@ -14,7 +14,13 @@ import { EventBusService } from '../event-bus/event-bus.service';
 import { ConversationPublicAnswerBoundaryService } from '../conversation/runtime/conversation-public-answer-boundary.service';
 import { INTERNAL_EVENT } from '../event-bus/event-bus.constants';
 import { PrismaService } from '../prisma/prisma.service';
+import { NutritionIntakeLedgerService } from '../nutrition/nutrition-intake-ledger.service';
+import {
+  intakeEvidence,
+  intakeNeedsClarification,
+} from '../nutrition/nutrition-intake-evidence.policy';
 import { AUTOMATION_RULE_CODES } from './automation.constants';
+import { CoachProactiveSchedulePolicy } from './coach-proactive-schedule.policy';
 import {
   COACH_PROACTIVE_INTENTS,
   COACH_PROACTIVE_SOURCE,
@@ -28,9 +34,22 @@ const RESPONSE_WINDOW_MS =
 
 type HydrationEvidence = 'GOAL_COMPLETED' | 'WATER_CONSUMED' | null;
 
+// Same literal volume grammar the intake ledger validates; never infer a glass size.
+const WATER_VOLUME = /\b\d+(?:[.,]\d+)?\s*(?:ml|mililitros?|litros?|l)\b/giu;
+const WATER_GLASSES =
+  /\b\d+\s+copos?\s+de\s+\d+(?:[.,]\d+)?\s*(?:ml|mililitros?|litros?|l)\b/iu;
+
 interface ProactiveResponseClassification {
   readonly outcome: CoachProactiveWorkoutOutcome;
   readonly hydrationEvidence: HydrationEvidence;
+}
+
+interface HydrationIntakeReceipt {
+  readonly recordId: string;
+  readonly kind: 'WATER_ADD' | 'WATER_TOTAL';
+  readonly volumeMl: number;
+  readonly dayTotalMl: number | null;
+  readonly goalMl: number | null;
 }
 
 export interface CoachProactiveResponseCaptureResult {
@@ -42,9 +61,11 @@ export interface CoachProactiveResponseCaptureResult {
 
 @Injectable()
 export class CoachProactiveResponseService {
+  private readonly clock = new CoachProactiveSchedulePolicy();
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventBus: EventBusService,
+    @Optional() private readonly intakeLedger?: NutritionIntakeLedgerService,
   ) {}
 
   async capture(input: {
@@ -65,7 +86,15 @@ export class CoachProactiveResponseService {
         timestamp: true,
         replyToExternalMessageId: true,
         conversation: {
-          select: { userId: true, user: { select: { name: true } } },
+          select: {
+            userId: true,
+            user: {
+              select: {
+                name: true,
+                preferences: { select: { timezone: true } },
+              },
+            },
+          },
         },
       },
     });
@@ -214,6 +243,7 @@ export class CoachProactiveResponseService {
       outcome: classification.outcome,
       hydrationEvidence: classification.hydrationEvidence,
       preferredName: this.preferredName(message.conversation.user.name),
+      timezone: message.conversation.user.preferences?.timezone ?? null,
     });
   }
 
@@ -224,6 +254,7 @@ export class CoachProactiveResponseService {
     readonly outcome: CoachProactiveWorkoutOutcome;
     readonly hydrationEvidence: HydrationEvidence;
     readonly preferredName: string | null;
+    readonly timezone: string | null;
     readonly message: {
       readonly id: string;
       readonly conversationId: string;
@@ -315,6 +346,8 @@ export class CoachProactiveResponseService {
           respondedAt: input.message.timestamp,
         },
       });
+      const intake = await this.recordHydrationIntake(transaction, input);
+      const intakeContext = intake ? { hydrationIntake: { ...intake } } : {};
       await transaction.conversationMemory.upsert({
         where: {
           userId_memoryType_sourceKey: {
@@ -334,6 +367,7 @@ export class CoachProactiveResponseService {
             sourceMessageId: input.message.id,
             outcome: input.outcome,
             ...hydrationContext,
+            ...intakeContext,
             safetyIssue:
               input.outcome === CoachProactiveWorkoutOutcome.ISSUE_REPORTED,
             interventionContext: current.context,
@@ -342,6 +376,7 @@ export class CoachProactiveResponseService {
             input.intent,
             input.outcome,
             input.hydrationEvidence,
+            intake,
           ),
           relevanceScore: new Prisma.Decimal('0.9500'),
           generatedAt: input.message.timestamp,
@@ -356,6 +391,7 @@ export class CoachProactiveResponseService {
             input.outcome,
             input.hydrationEvidence,
             input.preferredName,
+            intake,
           ),
         ) ??
         boundary.projectText('Pode me contar um pouco mais sobre como foi?')!;
@@ -376,6 +412,7 @@ export class CoachProactiveResponseService {
             intent: input.intent,
             outcome: input.outcome,
             ...hydrationContext,
+            ...intakeContext,
           },
           generatedAt: input.message.timestamp,
           scheduledFor: input.message.timestamp,
@@ -529,6 +566,17 @@ export class CoachProactiveResponseService {
       );
     }
     if (
+      intent === COACH_PROACTIVE_INTENTS.HYDRATION_CHECK &&
+      /\b(bebi|tomei|ingeri)\b/u.test(text) &&
+      !/\b(nao|meta)\b/u.test(text) &&
+      this.waterQuote(value) !== null
+    ) {
+      return this.classification(
+        CoachProactiveWorkoutOutcome.COMPLETED,
+        'WATER_CONSUMED',
+      );
+    }
+    if (
       (intent === COACH_PROACTIVE_INTENTS.GOOD_MORNING ||
         intent === COACH_PROACTIVE_INTENTS.DAILY_CHECK_IN) &&
       /\b(foi otimo|estou bem|to bem|bom dia)\b/u.test(text)
@@ -560,10 +608,30 @@ export class CoachProactiveResponseService {
     outcome: CoachProactiveWorkoutOutcome,
     hydrationEvidence: HydrationEvidence,
     preferredName: string | null,
+    intake: HydrationIntakeReceipt | null = null,
   ): string {
     if (outcome === CoachProactiveWorkoutOutcome.UNKNOWN)
       return 'Como ficou o que combinamos? Me conte para eu registrar corretamente.';
     if (intent === COACH_PROACTIVE_INTENTS.HYDRATION_CHECK) {
+      if (intake) {
+        const registered =
+          intake.kind === 'WATER_ADD'
+            ? `Registrei mais ${this.ml(intake.volumeMl)} de água.`
+            : `Registrei ${this.ml(intake.volumeMl)} de água como seu total de hoje.`;
+        const day =
+          intake.dayTotalMl === null
+            ? ''
+            : intake.goalMl
+              ? ` Hoje: ${this.ml(intake.dayTotalMl)} de ${this.ml(intake.goalMl)}${
+                  intake.dayTotalMl < intake.goalMl
+                    ? ` (faltam ${this.ml(intake.goalMl - intake.dayTotalMl)})`
+                    : ''
+                }.`
+              : ` Hoje: ${this.ml(intake.dayTotalMl)}.`;
+        return outcome === CoachProactiveWorkoutOutcome.PARTIAL
+          ? `${this.acknowledgment('Entendi', preferredName)} ${registered}${day} Vale deixar a garrafa por perto e seguir com pequenos goles ao longo do dia, sem tentar compensar tudo de uma vez.`
+          : `${this.acknowledgment('Boa', preferredName)} ${registered}${day} Continue mantendo a hidratação distribuída ao longo do dia 💧`;
+      }
       if (
         outcome === CoachProactiveWorkoutOutcome.COMPLETED &&
         hydrationEvidence === 'GOAL_COMPLETED'
@@ -648,6 +716,126 @@ export class CoachProactiveResponseService {
     return Object.freeze({ outcome, hydrationEvidence });
   }
 
+  /** Records one literal water volume in the intake ledger, inside the check-in
+   * transaction. Anything uncertain keeps the categorical outcome only. */
+  private async recordHydrationIntake(
+    transaction: Prisma.TransactionClient,
+    input: {
+      readonly userId: string;
+      readonly intent: CoachProactiveIntent;
+      readonly outcome: CoachProactiveWorkoutOutcome;
+      readonly hydrationEvidence: HydrationEvidence;
+      readonly timezone: string | null;
+      readonly message: {
+        readonly id: string;
+        readonly content: string;
+        readonly timestamp: Date;
+      };
+    },
+  ): Promise<HydrationIntakeReceipt | null> {
+    if (
+      !this.intakeLedger ||
+      input.intent !== COACH_PROACTIVE_INTENTS.HYDRATION_CHECK ||
+      (input.outcome !== CoachProactiveWorkoutOutcome.COMPLETED &&
+        input.outcome !== CoachProactiveWorkoutOutcome.PARTIAL) ||
+      input.hydrationEvidence === 'GOAL_COMPLETED'
+    )
+      return null;
+    const content = input.message.content;
+    const text = this.normalize(content);
+    // Negation, another day, a goal or a plan are not today's consumed volume.
+    if (/\b(nao|ontem|meta|vou|pretendo)\b/u.test(text)) return null;
+    const quote = this.waterQuote(content);
+    if (!quote) return null;
+    const literal = intakeEvidence(
+      { kind: 'WATER_ADD', day: 'TODAY', quote, action: 'ADD' },
+      content,
+    );
+    if (
+      !literal ||
+      literal.volumeMl === null ||
+      literal.volumeMl <= 0 ||
+      intakeNeedsClarification(literal, content)
+    )
+      return null;
+    const additive = /\b(mais|outro|outra|acabei de|agora)\b/u.test(
+      text.replace(/\b(?:ate agora|mais ou menos)\b/gu, ' '),
+    );
+    const total =
+      /\b(ja bebi|ja tomei|ate agora|no total|ao todo|hoje)\b/u.test(text);
+    let kind: HydrationIntakeReceipt['kind'];
+    if (additive) kind = 'WATER_ADD';
+    else if (total) kind = 'WATER_TOTAL';
+    else {
+      // Without a cue, adding and totalling only agree on the first report of the day.
+      const day = this.clock.localDayRange(
+        input.message.timestamp,
+        this.clock.timezone(input.timezone),
+      );
+      const earlier = await transaction.nutritionIntakeRecord.findFirst({
+        where: {
+          userId: input.userId,
+          kind: { in: ['WATER_ADD', 'WATER_TOTAL'] },
+          OR: [
+            { voidedAt: null },
+            { voidedAt: { gt: input.message.timestamp } },
+          ],
+          reportedAt: { lte: input.message.timestamp },
+          occurredAt: { gte: day.start, lt: day.end },
+        },
+        select: { id: true },
+      });
+      if (earlier) return null;
+      kind = 'WATER_ADD';
+    }
+    const receipt = await this.intakeLedger.record(
+      transaction,
+      input.userId,
+      input.message.id,
+      { kind, day: 'TODAY', quote, action: 'ADD' },
+    );
+    const receiptKind =
+      receipt.kind === 'WATER_ADD' || receipt.kind === 'WATER_TOTAL'
+        ? receipt.kind
+        : null;
+    if (
+      receipt.userId !== input.userId ||
+      !receiptKind ||
+      receipt.volumeMl === null
+    )
+      return null;
+    const [water, goal] = await Promise.all([
+      this.intakeLedger.water(
+        input.userId,
+        input.message.timestamp,
+        input.timezone,
+        transaction,
+      ),
+      this.intakeLedger.goal(
+        input.userId,
+        input.message.timestamp,
+        transaction,
+      ),
+    ]);
+    return Object.freeze({
+      recordId: receipt.id,
+      kind: receiptKind,
+      volumeMl: receipt.volumeMl,
+      dayTotalMl: water.volumeMl,
+      goalMl: goal?.volumeMl ? goal.volumeMl : null,
+    });
+  }
+
+  private waterQuote(content: string): string | null {
+    const volumes = [...content.matchAll(WATER_VOLUME)];
+    if (volumes.length !== 1) return null;
+    return WATER_GLASSES.exec(content)?.[0] ?? volumes[0][0];
+  }
+
+  private ml(value: number): string {
+    return `${String(value).replace(/\B(?=(\d{3})+(?!\d))/gu, '.')} ml`;
+  }
+
   private acknowledgment(
     value: 'Boa' | 'Entendi',
     name: string | null,
@@ -663,7 +851,13 @@ export class CoachProactiveResponseService {
     intent: CoachProactiveIntent,
     outcome: CoachProactiveWorkoutOutcome,
     hydrationEvidence: HydrationEvidence,
+    intake: HydrationIntakeReceipt | null = null,
   ): string {
+    if (intent === COACH_PROACTIVE_INTENTS.HYDRATION_CHECK && intake) {
+      return intake.kind === 'WATER_ADD'
+        ? `Usuário relatou mais ${intake.volumeMl} ml de água (registro no ledger), sem confirmar que atingiu a meta diária de hidratação.`
+        : `Usuário relatou ${intake.volumeMl} ml de água como total do dia (registro no ledger), sem confirmar que atingiu a meta diária de hidratação.`;
+    }
     if (
       intent === COACH_PROACTIVE_INTENTS.HYDRATION_CHECK &&
       hydrationEvidence === 'WATER_CONSUMED'
