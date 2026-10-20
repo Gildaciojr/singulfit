@@ -21,3 +21,25 @@ describe('isFullPlanReplacementRequest', () => {
     expect(isFullPlanReplacementRequest(message)).toBe(false);
   });
 });
+
+describe('isFullPlanReplacementRequest with repeat requests (audit 20/10)', () => {
+  it.each([
+    'manda de novo o treino de quarta',
+    'me manda o treino de novo',
+    'manda outra vez o treino',
+    'envia novamente a dieta',
+    'mostra mais uma vez meu plano',
+  ])('does not treat a repeat request as a replacement: %s', (message) => {
+    expect(isFullPlanReplacementRequest(message)).toBe(false);
+  });
+
+  it.each([
+    'quero um treino novo',
+    'gera outro plano',
+    'manda outro treino',
+    'quero uma dieta nova de novo',
+    'faz outro treino de novo',
+  ])('still recognizes an explicit new plan: %s', (message) => {
+    expect(isFullPlanReplacementRequest(message)).toBe(true);
+  });
+});

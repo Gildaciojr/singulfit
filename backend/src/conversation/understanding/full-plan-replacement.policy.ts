@@ -1,3 +1,5 @@
+import { withoutRepeatCues } from './repeat-request.policy';
+
 export function isProductivePlanCreationRequest(message: string): boolean {
   const text = message
     .normalize('NFD')
@@ -27,13 +29,15 @@ export function isFullPlanReplacementRequest(message: string): boolean {
     )
   )
     return false;
-  const text = message
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLocaleLowerCase('pt-BR')
-    .replace(/[^a-z0-9\s]/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  const text = withoutRepeatCues(
+    message
+      .normalize('NFD')
+      .replace(/\p{Diacritic}/gu, '')
+      .toLocaleLowerCase('pt-BR')
+      .replace(/[^a-z0-9\s]/gu, ' ')
+      .replace(/\s+/gu, ' ')
+      .trim(),
+  );
   const plan = /\b(?:plano|dieta|cardapio|treino|ficha)\b/u.test(text);
   const replacement =
     /\b(?:outro|outra|novo|nova)\b/u.test(text) ||

@@ -45,3 +45,37 @@ describe('isWorkoutCurrentPlanRead', () => {
     },
   );
 });
+
+describe('isWorkoutCurrentPlanRead with repeat requests (audit 20/10)', () => {
+  it.each([
+    'manda de novo o treino de quarta',
+    'Manda de novo o treino de quarta',
+    'me manda o treino de quarta',
+    'me manda de novo meu treino',
+    'reenvia o treino de quarta',
+    'reenvie meu treino de hoje',
+    'mostra o treino de quarta',
+    'manda outra vez o treino de segunda',
+    'manda o treino de quarta novamente',
+    'envia mais uma vez o treino de sexta',
+  ])('reads the current plan: %s', (message) => {
+    expect(isWorkoutCurrentPlanRead(message)).toBe(true);
+  });
+
+  it.each([
+    'quero um treino novo',
+    'monta um novo',
+    'monta um treino novo de quarta',
+    'gera outro plano',
+    'manda outro treino de quarta',
+    'manda um treino novo pra quarta',
+    'monta de novo o treino de quarta',
+    'quero uma nova ficha de treino',
+    'faz outro treino pra mim',
+  ])(
+    'keeps an explicit new plan request out of the read path: %s',
+    (message) => {
+      expect(isWorkoutCurrentPlanRead(message)).toBe(false);
+    },
+  );
+});

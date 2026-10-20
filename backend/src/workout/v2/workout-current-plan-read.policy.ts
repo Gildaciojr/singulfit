@@ -1,3 +1,5 @@
+import { withoutRepeatCues } from '../../conversation/understanding/repeat-request.policy';
+
 function normalize(message: string): string {
   return message
     .normalize('NFD')
@@ -10,7 +12,8 @@ function normalize(message: string): string {
 
 export function isWorkoutCurrentPlanRead(message: string | undefined): boolean {
   if (!message?.trim()) return false;
-  const text = normalize(message);
+  // "manda de novo o treino" repeats a read; only an explicit new plan is a mutation.
+  const text = withoutRepeatCues(normalize(message));
   // A topic/owned reference is a read request, never consent to replace a plan.
   if (
     /^(?:treinos?|treino em casa|quero meu treino|(?:meu )?proximo treino)$/u.test(
@@ -39,7 +42,7 @@ export function isWorkoutCurrentPlanRead(message: string | undefined): boolean {
       text,
     );
   const readCue =
-    /\b(?:qual|quais|o que|como esta|mostre|mostrar|mostra|ver|visualizar|consulte|consultar|consulta|mande|mandar|manda|envie|enviar|envia|exiba|exibir|relembre|lembrar|acesse|acessar|abra|abrir|status|situacao)\b/u.test(
+    /\b(?:qual|quais|o que|como esta|mostre|mostrar|mostra|ver|visualizar|consulte|consultar|consulta|mande|mandar|manda|envie|enviar|envia|reenvie|reenviar|reenvia|exiba|exibir|relembre|lembrar|acesse|acessar|abra|abrir|status|situacao)\b/u.test(
       text,
     );
   const currentCue =

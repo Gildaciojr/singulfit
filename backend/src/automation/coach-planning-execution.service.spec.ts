@@ -15,7 +15,8 @@ import type { WorkoutKnowledgeResolverService } from '../workout-knowledge/worko
 import type { WorkoutReasoningEngineService } from '../workout-reasoning/workout-reasoning-engine.service';
 import type { NutritionV2PilotService } from './nutrition-v2-pilot.service';
 import type { PlanningExecutionRoutePolicyService } from './planning-execution-route-policy.service';
-import { FitnessGoal } from '@prisma/client';
+import { FitnessGoal, Prisma } from '@prisma/client';
+import { Logger } from '@nestjs/common';
 import type { PrismaService } from '../prisma/prisma.service';
 import { UserGoalEngineService } from './user-goal-engine.service';
 import type { GenerateWorkoutPlanV2InputBuilder } from '../workout/v2/generate-workout-plan-v2-input.builder';
@@ -434,6 +435,116 @@ describe('CoachPlanningExecutionService', () => {
       expect(result.metadata.executor).toBe('FAILURE_FALLBACK');
     },
   );
+
+  describe('planning failure logging (audit 20/10)', () => {
+    const userText = 'meu telefone 11999990000 e tenho dor no joelho';
+    function failing(error: unknown) {
+      const dispatcher = {
+        dispatchStructured: jest.fn().mockRejectedValue(error),
+      };
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      const debug = jest
+        .spyOn(Logger.prototype, 'debug')
+        .mockImplementation(() => undefined);
+      const service = new CoachPlanningExecutionService(
+        dispatcher as unknown as CoachPlanningExecutionDispatcherService,
+      );
+      return { service, warn, debug };
+    }
+    afterEach(() => jest.restoreAllMocks());
+
+    function failureLog(warn: jest.SpyInstance): Record<string, unknown> {
+      const line = warn.mock.calls
+        .map(([message]) => String(message))
+        .find((message) => message.startsWith('Planning failure: '));
+      expect(line).toBeDefined();
+      return JSON.parse(line!.slice('Planning failure: '.length)) as Record<
+        string,
+        unknown
+      >;
+    }
+
+    it('logs the real cause with internal ids but keeps the generic user message', async () => {
+      const error = new Prisma.PrismaClientKnownRequestError(
+        'Transaction failed due to a write conflict',
+        { code: 'P2034', clientVersion: '5.22.0' },
+      );
+      const { service, warn, debug } = failing(error);
+
+      const result = await service.executeStructured('user-id', 'DIET', {
+        conversationId: 'conversation-id',
+        messageId: 'message-id',
+        correlationId: 'correlation-id',
+        referenceDate: new Date('2026-10-20T12:00:00.000Z'),
+        currentMessage: userText,
+      });
+
+      expect(result.content).toBe(
+        'Tive uma falha ao gerar seu plano alimentar agora. Tente novamente em alguns instantes que eu continuo te ajudando.',
+      );
+      expect(failureLog(warn)).toMatchObject({
+        operation: 'PLANNING_DISPATCH',
+        userId: 'user-id',
+        conversationId: 'conversation-id',
+        messageId: 'message-id',
+        correlationId: 'correlation-id',
+        intent: 'DIET',
+        userMessage: 'GENERIC',
+        errorClass: 'PrismaClientKnownRequestError',
+        code: 'P2034',
+      });
+      expect(debug).toHaveBeenCalledWith(
+        expect.stringContaining('Planning failure stack (PLANNING_DISPATCH)'),
+      );
+      const logged = [...warn.mock.calls, ...debug.mock.calls]
+        .map(([message]) => String(message))
+        .join(' | ');
+      expect(logged).not.toContain('11999990000');
+      expect(logged).not.toContain('joelho');
+      expect(logged).not.toContain(userText);
+    });
+
+    it('records which safe message the user received', async () => {
+      const { service, warn } = failing(new Error('Assinatura inativa'));
+      const result = await service.executeStructured('user-id', 'DIET');
+      expect(result.content).toContain('sua assinatura precisa estar ativa');
+      expect(failureLog(warn)).toMatchObject({
+        userMessage: 'SUBSCRIPTION',
+        errorClass: 'Error',
+        message: 'Assinatura inativa',
+      });
+    });
+
+    it('no longer hides an unavailable Workout preparation', async () => {
+      const { service, warn } = failing(new Error('not reached'));
+      const result = await service.executeStructured('user-id', 'WORKOUT', {
+        conversationId: 'conversation-id',
+        messageId: 'message-id',
+        correlationId: 'correlation-id',
+        referenceDate: new Date('2026-10-20T12:00:00.000Z'),
+        currentMessage: 'monta um treino agora',
+      });
+      expect(result.content).toContain('Tive uma falha ao gerar seu treino');
+      expect(failureLog(warn)).toMatchObject({
+        operation: 'WORKOUT_PREPARATION_EMPTY',
+        userId: 'user-id',
+        messageId: 'message-id',
+        intent: 'WORKOUT',
+        message: 'Workout V2 productive preparation unavailable',
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('monta um treino');
+    });
+
+    it('masks identifiers inside the error message', async () => {
+      const { service, warn } = failing(
+        new Error('envio para 5511999990000 falhou'),
+      );
+      await service.executeStructured('user-id', 'DIET');
+      expect(failureLog(warn).message).toBe('envio para [digits] falhou');
+    });
+  });
 
   it.each([
     ['Qual é meu treino atual?', 'UNKNOWN'],

@@ -1,5 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { isExplicitWorkoutPlanAdjustment } from '../workout/v2/workout-plan-adjustment-request.policy';
+import { isWorkoutMutationRequest } from './workout-mutation-request.policy';
+import { describePlanningFailure, redactedStack } from './planning-failure-log';
 import {
   canGenerateWorkout,
   isWorkoutEffectAuthorized,
@@ -236,19 +237,26 @@ export class CoachPlanningExecutionService {
       preparation = await this.prepareV2Decision(userId, intent, runtime);
     } catch (error: unknown) {
       if (error instanceof CurrentGoalPersistenceError) throw error;
-      this.logger.warn(
-        `Planning V2 preparation unavailable: ${this.safeMessage(error)}`,
-      );
+      this.logPlanningFailure('PLANNING_PREPARATION', error, {
+        userId,
+        intent,
+        runtime,
+      });
       if (intent === 'WORKOUT') {
         return this.workoutPreparationFailureResult(error, runtime);
       }
       // Diet e combined preservam a tolerância anterior nesta fronteira.
     }
     if (intent === 'WORKOUT' && !preparation) {
-      return this.workoutPreparationFailureResult(
-        new Error('Workout V2 productive preparation unavailable'),
-        runtime,
+      const unavailable = new Error(
+        'Workout V2 productive preparation unavailable',
       );
+      this.logPlanningFailure('WORKOUT_PREPARATION_EMPTY', unavailable, {
+        userId,
+        intent,
+        runtime,
+      });
+      return this.workoutPreparationFailureResult(unavailable, runtime);
     }
 
     // Fence the actual effect, including a handoff whose caller intent differs.
@@ -259,11 +267,15 @@ export class CoachPlanningExecutionService {
         preparation?.workoutMutationReady,
       ) &&
       !(await this.authorizeWorkoutEffect(userId, runtime))
-    )
-      return this.workoutPreparationFailureResult(
-        new Error('WORKOUT_EFFECT_NOT_AUTHORIZED'),
+    ) {
+      const unauthorized = new Error('WORKOUT_EFFECT_NOT_AUTHORIZED');
+      this.logPlanningFailure('WORKOUT_EFFECT_AUTHORIZATION', unauthorized, {
+        userId,
+        intent,
         runtime,
-      );
+      });
+      return this.workoutPreparationFailureResult(unauthorized, runtime);
+    }
     const reasoningEnabled = runtime !== undefined;
     const nutrition = reasoningEnabled
       ? this.produceNutritionReasoning(preparation)
@@ -391,17 +403,19 @@ export class CoachPlanningExecutionService {
           runtime,
         );
       }
-      this.logger.warn(
-        `Planning route failed: ${JSON.stringify({
-          domain: routeSelection.nutrition ? 'NUTRITION' : 'WORKOUT',
-          selectedRoute:
-            routeSelection.nutrition ?? routeSelection.workout ?? 'LEGACY',
-          reason: routeSelection.reason,
-          correlationId: runtime?.correlationId ?? null,
-          failure: this.safeMessage(error),
-        })}`,
-      );
       const commercialLimit = error instanceof UsageLimitExceededException;
+      this.logPlanningFailure('PLANNING_DISPATCH', error, {
+        userId,
+        intent,
+        runtime,
+        domain: routeSelection.nutrition ? 'NUTRITION' : 'WORKOUT',
+        selectedRoute:
+          routeSelection.nutrition ?? routeSelection.workout ?? 'LEGACY',
+        reason: routeSelection.reason,
+        userMessage: commercialLimit
+          ? 'COMMERCIAL_LIMIT'
+          : this.failureCategory(error),
+      });
       if (
         pendingExecutionClaimToken &&
         runtime?.pendingGoalConfirmation &&
@@ -1119,18 +1133,7 @@ export class CoachPlanningExecutionService {
     intent: CoachCommandIntent,
     message: string | undefined,
   ): boolean {
-    if (intent !== 'WORKOUT' || !message) return false;
-    const normalized = message
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase();
-    if (/\bnovo plano\b/u.test(normalized)) return false;
-    return (
-      isExplicitWorkoutPlanAdjustment(message) ||
-      /\b(troque|trocar|substitua|substituir|nao posso fazer|nao tenho|sem essa maquina|agora|adapte|adapta|adaptar|ajuste|ajusta|inclua|incluir|so tenho|so vou treinar|vou treinar so|focar mais|vou comecar a correr|quero comecar a correr)\b/u.test(
-        normalized,
-      )
-    );
+    return isWorkoutMutationRequest(intent, message);
   }
 
   private async commitResolvedGoal(
@@ -1564,14 +1567,63 @@ export class CoachPlanningExecutionService {
     );
   }
 
-  private failureMessage(error: unknown, intent: CoachCommandIntent): string {
+  /** Which safe user-facing message a failure maps to (logged, never the text). */
+  private failureCategory(
+    error: unknown,
+  ): 'SUBSCRIPTION' | 'PROFILE' | 'GENERIC' {
     const message = error instanceof Error ? error.message : '';
+    if (/assinatura|acesso|subscription|forbidden/i.test(message))
+      return 'SUBSCRIPTION';
+    if (/perfil fitness|perfil/i.test(message)) return 'PROFILE';
+    return 'GENERIC';
+  }
 
-    if (/assinatura|acesso|subscription|forbidden/i.test(message)) {
+  /**
+   * Logs the real cause behind the generic user message: operation, internal ids,
+   * error class/code and a redacted message. Never phone, conversation text or
+   * health data; the stack only at debug level.
+   */
+  private logPlanningFailure(
+    operation: string,
+    error: unknown,
+    context: {
+      readonly userId: string;
+      readonly intent: CoachCommandIntent;
+      readonly runtime: CoachPlanningRuntimeContext | undefined;
+      readonly domain?: string;
+      readonly selectedRoute?: string;
+      readonly reason?: string;
+      readonly userMessage?: string;
+    },
+  ): void {
+    this.logger.warn(
+      `Planning failure: ${JSON.stringify({
+        operation,
+        userId: context.userId,
+        conversationId: context.runtime?.conversationId ?? null,
+        messageId: context.runtime?.messageId ?? null,
+        correlationId: context.runtime?.correlationId ?? null,
+        intent: context.intent,
+        domain: context.domain ?? null,
+        selectedRoute: context.selectedRoute ?? null,
+        reason: context.reason ?? null,
+        userMessage: context.userMessage ?? this.failureCategory(error),
+        ...describePlanningFailure(error),
+      })}`,
+    );
+    const stack = redactedStack(error);
+    if (stack)
+      this.logger.debug(`Planning failure stack (${operation}): ${stack}`);
+  }
+
+  private failureMessage(error: unknown, intent: CoachCommandIntent): string {
+    const category = this.failureCategory(error);
+
+    if (category === 'SUBSCRIPTION') {
       return 'Para gerar seu plano personalizado, sua assinatura precisa estar ativa. Assim que o acesso estiver liberado, eu continuo daqui.';
     }
 
-    if (/perfil fitness|perfil/i.test(message)) {
+    if (category === 'PROFILE') {
       return 'Ainda preciso do seu perfil completo para gerar um plano seguro e personalizado. Conclua o onboarding e me peça novamente.';
     }
 
