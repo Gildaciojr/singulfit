@@ -25,6 +25,26 @@ export class ActivationDietaryAnswersPolicy {
     };
   }
 
+  /** "não sei", "talvez", "acho que não": the answer needs a short clarification. */
+  isAmbiguous(text: string): boolean {
+    return /^(?:nao sei|sei la|talvez|acho que|nao tenho certeza|nao lembro|nao me lembro)\b/u.test(
+      this.fold(text).replace(/[.!?]+$/u, ''),
+    );
+  }
+
+  /** A first declaration that only states absence (no named item in any category). */
+  isDeclaredAbsence(draft: ActivationOnboardingDietaryState): boolean {
+    return (
+      draft.status === 'CONFIRMATION_PENDING' &&
+      draft.specifiedCategories.length > 0 &&
+      draft.rawRestrictions.length === 0 &&
+      draft.allergies.length === 0 &&
+      draft.intolerances.length === 0 &&
+      draft.avoidedFoods.length === 0 &&
+      draft.otherRestrictions.length === 0
+    );
+  }
+
   confirmation(text: string) {
     return this.recognizer.recognizeConfirmation(text).disposition;
   }
@@ -51,6 +71,20 @@ export class ActivationDietaryAnswersPolicy {
     draft.status = 'CONFIRMATION_PENDING';
     if (/^(?:sim|tenho|possuo|claro)$/u.test(normalized)) {
       return { ...draft, status: 'DETAILS_REQUIRED' };
+    }
+    // "não tenho alergia nem restrição", "nenhuma alergia ou restrição",
+    // "sem alergia e sem restrição": an explicit absence for every named category.
+    const combinedAbsence =
+      /^(?:(?:eu )?(?:nao tenho|nao possuo)|sem|nenhuma?)\s+(?:nenhuma?\s+)?(?:alergias?|restric(?:ao|oes)(?: alimentar(?:es)?)?|intoleranc(?:ia|ias)(?: alimentar(?:es)?)?)(?:\s+(?:nem|ou|e)\s+(?:sem\s+|nenhuma?\s+)?(?:alergias?|restric(?:ao|oes)(?: alimentar(?:es)?)?|intoleranc(?:ia|ias)(?: alimentar(?:es)?)?))+$/u;
+    if (combinedAbsence.test(normalized)) {
+      draft.specifiedCategories = /restric/u.test(normalized)
+        ? ['allergies', 'intolerances', 'avoidedFoods', 'otherRestrictions']
+        : [
+            ...(/alerg/u.test(normalized) ? (['allergies'] as const) : []),
+            ...(/intoler/u.test(normalized) ? (['intolerances'] as const) : []),
+          ];
+      draft.allergiesExplicit = draft.specifiedCategories.includes('allergies');
+      return draft;
     }
     const absence = this.recognize(Field.ALLERGIES, clean);
     if (
@@ -105,9 +139,20 @@ export class ActivationDietaryAnswersPolicy {
       ) {
         kind = 'allergies';
         names = this.recognize(Field.ALLERGIES, part);
-      } else if (/^(?:(?:eu )?(?:tenho|possuo) )?intoler/u.test(folded)) {
+      } else if (
+        /^(?:(?:eu )?(?:tenho|possuo) )?intoler|^(?:eu )?sou intolerante /u.test(
+          folded,
+        )
+      ) {
         kind = 'intolerances';
-        names = this.recognize(Field.FOOD_INTOLERANCES, part);
+        // "sou intolerante a X" is the same declaration as "tenho intolerância a X".
+        names = this.recognize(
+          Field.FOOD_INTOLERANCES,
+          part.replace(
+            /^(?:eu\s+)?sou\s+intolerante\s+(?:a|à|ao|aos|as|às)\s+/iu,
+            'tenho intolerância a ',
+          ),
+        );
       } else if (/^(?:nao gosto de|prefiro evitar|evito) /u.test(folded)) {
         kind = 'avoidedFoods';
         names = this.list(
@@ -150,6 +195,8 @@ export class ActivationDietaryAnswersPolicy {
   }
 
   prompt(draft: ActivationOnboardingDietaryState): string {
+    if (draft.removalCandidates?.length)
+      return `Você tinha registrado alergia a ${this.join(draft.removalCandidates)}. Posso remover? Responda “sim” para remover ou “não” para manter.`;
     if (draft.status === 'DETAILS_REQUIRED')
       return 'Quais são as alergias ou restrições? Pode me dizer os nomes e indicar se é alergia, intolerância ou preferência.';
     const parts = [
@@ -186,6 +233,16 @@ export class ActivationDietaryAnswersPolicy {
       answer.value.every((value): value is string => typeof value === 'string')
       ? answer.value
       : undefined;
+  }
+  /** Short follow-up for an unsure answer; the original question stays open. */
+  clarification(): string {
+    return 'Sem problema. Me diga só o que você sabe: por exemplo “nenhuma”, “alergia a camarão” ou “intolerância a lactose”. Se lembrar de algo depois, é só me avisar.';
+  }
+
+  private join(items: readonly string[]): string {
+    return items.length > 1
+      ? `${items.slice(0, -1).join(', ')} e ${items[items.length - 1]}`
+      : (items[0] ?? '');
   }
   private list(text: string): string[] {
     return text

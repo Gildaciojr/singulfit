@@ -68,6 +68,8 @@ export interface ActivationOnboardingDietaryState {
   >;
   allergiesExplicit: boolean;
   returnState: ActivationOnboardingState | null;
+  /** Previously recorded allergies the user's absence answer would remove; asks before removing. */
+  removalCandidates?: string[];
 }
 
 export interface ActivationOnboardingSession {

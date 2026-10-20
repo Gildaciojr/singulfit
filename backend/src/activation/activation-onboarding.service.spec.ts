@@ -1,4 +1,5 @@
 import { MemoryType, Prisma } from '@prisma/client';
+import { Logger } from '@nestjs/common';
 import { EventBusService } from '../event-bus/event-bus.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -1476,5 +1477,223 @@ describe('ActivationOnboardingService', () => {
       ACTIVATION_ONBOARDING_STATE.ASK_RESTRICTIONS,
     );
     expect(session?.content.answers.activityLevel).toBe(activityLevel);
+  });
+
+  describe('dietary question without redundant confirmation (onboarding 20/10)', () => {
+    function lastReply(setup: ReturnType<typeof subject>): string {
+      const calls = setup.transaction.outboundMessage.create.mock.calls;
+      return (calls[calls.length - 1][0] as { data: { content: string } }).data
+        .content;
+    }
+
+    it.each([
+      'Não',
+      'Não tenho',
+      'nenhuma',
+      'nada',
+      'sem restrição',
+      'Não tenho alergia nem restrição',
+      'não tenho alergias nem restrições',
+      'nenhuma alergia ou restrição',
+      'sem alergia e sem restrição',
+      'não tenho restrição',
+    ])('accepts the clear negative %s and moves on', async (text) => {
+      const setup = subject();
+      await restrictionsStep(setup);
+      await answer(setup, 'negative', text);
+      const content = (await setup.service.get('user-id'))?.content;
+      expect(content?.currentState).toBe('ASK_DESIRED_RESULT');
+      expect(content?.dietary).toMatchObject({
+        status: 'CONFIRMED',
+        allergies: [],
+        intolerances: [],
+        avoidedFoods: [],
+        otherRestrictions: [],
+        allergiesExplicit: true,
+      });
+      expect(lastReply(setup)).not.toMatch(/Confirma|Posso remover/u);
+    });
+
+    it('accepts "não tenho alergia" alone without inferring the other categories', async () => {
+      const setup = subject();
+      await restrictionsStep(setup);
+      await answer(setup, 'negative', 'não tenho alergia');
+      const content = (await setup.service.get('user-id'))?.content;
+      expect(content?.currentState).toBe('ASK_DESIRED_RESULT');
+      expect(content?.dietary).toMatchObject({
+        status: 'CONFIRMED',
+        allergies: [],
+        allergiesExplicit: true,
+        specifiedCategories: ['allergies'],
+      });
+    });
+
+    it.each([
+      'não como carne',
+      'não gosto de peixe',
+      'não posso glúten',
+      'não tenho alergia, mas não como lactose',
+    ])('never turns %s into "no restriction"', async (text) => {
+      const setup = subject();
+      await restrictionsStep(setup);
+      await answer(setup, 'not-absence', text);
+      const content = (await setup.service.get('user-id'))?.content;
+      expect(content?.currentState).toBe('ASK_RESTRICTIONS');
+      expect(content?.dietary?.status).not.toBe('CONFIRMED');
+      expect(content?.answers.restrictions).toEqual([]);
+      expect(setup.transaction.nutritionProfile.upsert).not.toHaveBeenCalled();
+    });
+
+    it('records "não gosto de peixe" as an avoided food pending confirmation', async () => {
+      const setup = subject();
+      await restrictionsStep(setup);
+      await answer(setup, 'avoid', 'não gosto de peixe');
+      expect(
+        (await setup.service.get('user-id'))?.content.dietary,
+      ).toMatchObject({
+        status: 'CONFIRMATION_PENDING',
+        avoidedFoods: ['peixe'],
+      });
+    });
+
+    it.each(['sou intolerante a lactose', 'sou intolerante à lactose'])(
+      'understands %s and still asks to confirm the named intolerance',
+      async (text) => {
+        const setup = subject();
+        await restrictionsStep(setup);
+        await answer(setup, 'intolerance', text);
+        expect(
+          (await setup.service.get('user-id'))?.content.dietary,
+        ).toMatchObject({
+          status: 'CONFIRMATION_PENDING',
+          intolerances: ['LACTOSE'],
+        });
+        expect(lastReply(setup)).toContain(
+          'Confirma que intolerâncias: LACTOSE',
+        );
+        await answer(setup, 'intolerance-confirm', 'sim');
+        expect(
+          (await setup.service.get('user-id'))?.content.dietary?.status,
+        ).toBe('CONFIRMED');
+      },
+    );
+
+    it('keeps confirming a named allergy', async () => {
+      const setup = subject();
+      await restrictionsStep(setup);
+      await answer(setup, 'allergy', 'alergia a camarão');
+      expect(lastReply(setup)).toContain('Confirma que alergias: camarão');
+      expect((await setup.service.get('user-id'))?.content.currentState).toBe(
+        'ASK_RESTRICTIONS',
+      );
+    });
+
+    it.each(['não sei', 'talvez', 'acho que não'])(
+      'asks a short clarification for the unsure answer %s',
+      async (text) => {
+        const setup = subject();
+        await restrictionsStep(setup);
+        await answer(setup, 'unsure', text);
+        const content = (await setup.service.get('user-id'))?.content;
+        expect(content?.currentState).toBe('ASK_RESTRICTIONS');
+        expect(content?.dietary?.status).toBe('UNKNOWN');
+        expect(lastReply(setup)).toMatch(
+          /^Sem problema\. Me diga só o que você sabe/u,
+        );
+        await answer(setup, 'after-unsure', 'nenhuma');
+        expect((await setup.service.get('user-id'))?.content.currentState).toBe(
+          'ASK_DESIRED_RESULT',
+        );
+      },
+    );
+
+    describe('with an allergy recorded before', () => {
+      function withPriorAllergy() {
+        const setup = subject();
+        setup.transaction.nutritionProfile.findUnique.mockResolvedValue({
+          allergies: [{ type: 'ALLERGY', description: 'camarão' }],
+        });
+        return setup;
+      }
+
+      it.each(['Não', 'Não tenho', 'Não tenho alergia nem restrição'])(
+        'asks explicitly before removing it after %s',
+        async (text) => {
+          const setup = withPriorAllergy();
+          await restrictionsStep(setup);
+          await answer(setup, 'negative', text);
+          expect(lastReply(setup)).toBe(
+            'Você tinha registrado alergia a camarão. Posso remover? Responda “sim” para remover ou “não” para manter.',
+          );
+          expect(
+            (await setup.service.get('user-id'))?.content.dietary,
+          ).toMatchObject({
+            status: 'CONFIRMATION_PENDING',
+            allergies: ['camarão'],
+            removalCandidates: ['camarão'],
+          });
+          expect(
+            setup.transaction.nutritionProfile.upsert,
+          ).not.toHaveBeenCalled();
+        },
+      );
+
+      it('removes it only after "sim"', async () => {
+        const setup = withPriorAllergy();
+        await restrictionsStep(setup);
+        await answer(setup, 'negative', 'Não');
+        await answer(setup, 'remove', 'sim');
+        expect(
+          (await setup.service.get('user-id'))?.content.dietary,
+        ).toMatchObject({ status: 'CONFIRMED', allergies: [] });
+        await answer(setup, 'result', 'perder 5 kg');
+        expect(setup.transaction.nutritionProfile.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            create: expect.objectContaining({ allergies: [] }),
+          }),
+        );
+      });
+
+      it('keeps it after "não"', async () => {
+        const setup = withPriorAllergy();
+        await restrictionsStep(setup);
+        await answer(setup, 'negative', 'Não');
+        await answer(setup, 'keep', 'não');
+        expect(
+          (await setup.service.get('user-id'))?.content.dietary,
+        ).toMatchObject({ status: 'CONFIRMED', allergies: ['camarão'] });
+        await answer(setup, 'result', 'perder 5 kg');
+        expect(setup.transaction.nutritionProfile.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            create: expect.objectContaining({
+              allergies: [{ type: 'ALLERGY', description: 'camarão' }],
+            }),
+          }),
+        );
+      });
+    });
+
+    it('never writes allergies to the logs', async () => {
+      const spies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map(
+        (level) =>
+          jest
+            .spyOn(Logger.prototype, level)
+            .mockImplementation(() => undefined),
+      );
+      const setup = subject();
+      setup.transaction.nutritionProfile.findUnique.mockResolvedValue({
+        allergies: ['camarão'],
+      });
+      await restrictionsStep(setup);
+      await answer(setup, 'negative', 'Não');
+      await answer(setup, 'keep', 'não');
+      await answer(setup, 'result', 'perder 5 kg');
+      const logged = spies
+        .flatMap((spy) => spy.mock.calls)
+        .map((call) => JSON.stringify(call))
+        .join(' ');
+      expect(logged).not.toMatch(/camar/iu);
+      spies.forEach((spy) => spy.mockRestore());
+    });
   });
 });

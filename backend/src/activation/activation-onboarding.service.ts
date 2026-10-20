@@ -571,6 +571,13 @@ export class ActivationOnboardingService {
         const keepStep = Boolean(
           safetyReply || interruption || outOfOrder || staleDietaryConfirmation,
         );
+        // "não sei" / "talvez" / "acho que não" to the first dietary question.
+        const unsureDietary =
+          !keepStep &&
+          current.content.currentState ===
+            ACTIVATION_ONBOARDING_STATE.ASK_RESTRICTIONS &&
+          (current.content.dietary?.status ?? 'UNKNOWN') === 'UNKNOWN' &&
+          this.dietary.isAmbiguous(message.content);
         let transitionContent = current.content;
         const dietaryAnswer =
           current.content.currentState ===
@@ -674,7 +681,13 @@ export class ActivationOnboardingService {
                   ? `Recebi uma mensagem anterior. Para não registrar um dado no campo errado, vamos manter a pergunta atual.\n\n${this.responseText(persisted.content)}`
                   : interruption
                     ? this.interruptionText(message.content, persisted.content)
-                    : this.responseText(persisted.content)),
+                    : unsureDietary &&
+                        persisted.content.currentState ===
+                          ACTIVATION_ONBOARDING_STATE.ASK_RESTRICTIONS &&
+                        (persisted.content.dietary?.status ?? 'UNKNOWN') ===
+                          'UNKNOWN'
+                      ? this.dietary.clarification()
+                      : this.responseText(persisted.content)),
           },
         });
         await this.eventBus.publish(
@@ -1129,7 +1142,35 @@ export class ActivationOnboardingService {
         dietary.status === 'CONFIRMATION_PENDING' &&
         this.dietary.confirmation(text) === 'CONFIRMED'
       ) {
-        dietary = { ...dietary, status: 'CONFIRMED' };
+        // "sim" to "Posso remover?" is the explicit consent to drop those allergies.
+        const removed = new Set(dietary.removalCandidates ?? []);
+        const allergies = dietary.allergies.filter(
+          (item) => !removed.has(item),
+        );
+        dietary = {
+          ...dietary,
+          status: 'CONFIRMED',
+          allergies,
+          removalCandidates: [],
+          rawRestrictions: removed.size
+            ? [
+                ...allergies,
+                ...dietary.intolerances,
+                ...dietary.avoidedFoods,
+                ...dietary.otherRestrictions,
+              ]
+            : dietary.rawRestrictions,
+        };
+        answers.restrictions = [...dietary.rawRestrictions];
+        currentState =
+          dietary.returnState ?? ACTIVATION_ONBOARDING_STATE.ASK_DESIRED_RESULT;
+      } else if (
+        dietary.status === 'CONFIRMATION_PENDING' &&
+        dietary.removalCandidates?.length &&
+        this.dietary.confirmation(text) === 'REJECTED'
+      ) {
+        // "não" to "Posso remover?": the recorded allergies, still in the draft, are kept.
+        dietary = { ...dietary, status: 'CONFIRMED', removalCandidates: [] };
         answers.restrictions = [...dietary.rawRestrictions];
         currentState =
           dietary.returnState ?? ACTIVATION_ONBOARDING_STATE.ASK_DESIRED_RESULT;
@@ -1151,24 +1192,34 @@ export class ActivationOnboardingService {
           parsed.allergies.length === 0 &&
           dietary.allergies.length > 0 &&
           !this.dietary.isCorrection(text);
-        dietary =
-          dietary.status !== 'UNKNOWN' || conflictingAbsence
-            ? this.mergeDietary(
-                dietary,
-                parsed,
-                (conflictingAbsence ||
-                  dietary.status === 'CONFIRMATION_PENDING') &&
-                  !this.dietary.isCorrection(text),
-              )
-            : { ...parsed, returnState: dietary.returnState };
+        if (conflictingAbsence) {
+          // Safety: an absence answer never silently erases a recorded allergy.
+          // The draft keeps it until the user explicitly agrees to remove it.
+          dietary = {
+            ...this.mergeDietary(dietary, parsed, true),
+            status: 'CONFIRMATION_PENDING',
+            removalCandidates: [...dietary.allergies],
+          };
+        } else
+          dietary =
+            dietary.status !== 'UNKNOWN'
+              ? this.mergeDietary(
+                  dietary,
+                  parsed,
+                  dietary.status === 'CONFIRMATION_PENDING' &&
+                    !this.dietary.isCorrection(text),
+                )
+              : { ...parsed, returnState: dietary.returnState };
         // The combined question already elicited an explicit negative. Only
         // first declarations without a conflicting positive need no second yes.
         if (
-          parsed.specifiedCategories.length === 4 &&
-          parsed.rawRestrictions.length === 0 &&
+          !conflictingAbsence &&
+          this.dietary.isDeclaredAbsence(parsed) &&
           dietary.rawRestrictions.length === 0 &&
           dietary.allergies.length === 0 &&
           dietary.intolerances.length === 0 &&
+          dietary.avoidedFoods.length === 0 &&
+          dietary.otherRestrictions.length === 0 &&
           content.dietary?.status === 'UNKNOWN'
         ) {
           dietary = { ...dietary, status: 'CONFIRMED' };
@@ -1900,6 +1951,13 @@ export class ActivationOnboardingService {
         )
       : [];
     empty.returnState = this.optionalState(value.returnState);
+    if (
+      Array.isArray(value.removalCandidates) &&
+      value.removalCandidates.every((item) => typeof item === 'string')
+    )
+      empty.removalCandidates = value.removalCandidates.filter(
+        (item): item is string => typeof item === 'string',
+      );
     return empty;
   }
 
