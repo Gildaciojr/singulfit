@@ -908,13 +908,11 @@ export class AutomationService {
                   current.user.preferences?.timezone,
                 )
               : intent === 'HYDRATION_CHECK' &&
-                (
-                  await this.intakeLedger.water(
-                    current.userId,
-                    at,
-                    current.user.preferences?.timezone,
-                  )
-                ).recordCount > 0;
+                (await this.intakeLedger.hydrationGoalReached(
+                  current.userId,
+                  at,
+                  current.user.preferences?.timezone,
+                ));
           if (alreadyReported) {
             const canceled = await transaction.scheduledMessage.update({
               where: { id: current.id },

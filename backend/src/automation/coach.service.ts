@@ -202,13 +202,11 @@ export class CoachService {
         return null;
       if (
         slot.intent === COACH_PROACTIVE_INTENTS.HYDRATION_CHECK &&
-        (
-          await this.intakeLedger.water(
-            userId,
-            slot.scheduledFor,
-            preferences?.timezone,
-          )
-        ).recordCount > 0
+        (await this.intakeLedger.hydrationGoalReached(
+          userId,
+          slot.scheduledFor,
+          preferences?.timezone,
+        ))
       )
         return null;
     }

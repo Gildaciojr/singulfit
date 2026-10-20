@@ -450,6 +450,25 @@ export class NutritionIntakeLedgerService {
     });
   }
 
+  /** A hydration reminder is redundant only once the day's recorded volume reaches
+   * the user's declared goal; a partial volume or an undeclared goal keeps it. */
+  async hydrationGoalReached(
+    userId: string,
+    at: Date,
+    timezone?: string | null,
+  ): Promise<boolean> {
+    const [water, goal] = await Promise.all([
+      this.water(userId, at, timezone),
+      this.goal(userId, at),
+    ]);
+    return (
+      water.volumeMl !== null &&
+      !!goal?.volumeMl &&
+      goal.volumeMl > 0 &&
+      water.volumeMl >= goal.volumeMl
+    );
+  }
+
   async waterWeek(userId: string, at: Date, timezone?: string | null) {
     const range = this.clock.localWeekRange(at, timezone);
     const days: {

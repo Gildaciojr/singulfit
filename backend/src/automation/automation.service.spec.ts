@@ -824,6 +824,42 @@ describe('AutomationService', () => {
     },
   );
 
+  it.each([
+    ['keeps', false, ScheduledMessageStatus.SENT, 1],
+    ['cancels', true, ScheduledMessageStatus.CANCELED, 0],
+  ] as const)(
+    '%s a due hydration reminder when the daily goal reached=%s',
+    async (_name, reached, status, sends) => {
+      const subject = createSubject({
+        outreach: true,
+        outreachSource: COACH_PROACTIVE_SOURCE,
+      });
+      Object.assign(subject.scheduledMessage.context, {
+        intent: 'HYDRATION_CHECK',
+      });
+      const ledger = {
+        hasMeal: jest.fn(),
+        water: jest.fn(),
+        hydrationGoalReached: jest.fn().mockResolvedValue(reached),
+      };
+      Reflect.set(subject.service, 'intakeLedger', ledger);
+      const at = new Date('2026-06-10T13:00:00.000Z');
+
+      await expect(
+        subject.service.sendScheduledMessage('scheduled-id', at),
+      ).resolves.toEqual(expect.objectContaining({ status }));
+
+      expect(ledger.hydrationGoalReached).toHaveBeenCalledWith(
+        'user-id',
+        at,
+        'America/Sao_Paulo',
+      );
+      // Any recorded water is no longer enough to silence the reminder.
+      expect(ledger.water).not.toHaveBeenCalled();
+      expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
+    },
+  );
+
   it('cancels a stale renewal reminder after a new billing period is active', async () => {
     const subject = createSubject({
       subscriptionLifecycleNotice: true,

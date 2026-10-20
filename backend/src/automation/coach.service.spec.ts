@@ -158,7 +158,7 @@ describe('CoachService', () => {
     async (intent) => {
       const ledger = {
         hasMeal: jest.fn().mockResolvedValue(true),
-        water: jest.fn().mockResolvedValue({ recordCount: 1, volumeMl: 500 }),
+        hydrationGoalReached: jest.fn().mockResolvedValue(true),
       };
       const subject = createSubject(
         ledger as unknown as NutritionIntakeLedgerService,
@@ -175,6 +175,31 @@ describe('CoachService', () => {
       expect(subject.proactiveRealizer.realize).not.toHaveBeenCalled();
     },
   );
+
+  it('still sends the hydration reminder after a partial volume below the goal', async () => {
+    const ledger = {
+      hasMeal: jest.fn().mockResolvedValue(false),
+      hydrationGoalReached: jest.fn().mockResolvedValue(false),
+    };
+    const subject = createSubject(
+      ledger as unknown as NutritionIntakeLedgerService,
+    );
+    const scheduledFor = new Date('2026-08-16T18:00:00Z');
+
+    await subject.service.generateProactiveContent('user-id', {
+      intent: 'HYDRATION_CHECK',
+      slotKey: 'HYDRATION_CHECK',
+      ruleCode: 'HYDRATION_REMINDER',
+      scheduledFor,
+      localTime: '15:00',
+    });
+
+    expect(ledger.hydrationGoalReached.mock.calls[0].slice(0, 2)).toEqual([
+      'user-id',
+      scheduledFor,
+    ]);
+    expect(subject.proactiveRealizer.realize).toHaveBeenCalled();
+  });
 
   it.each(Object.values(AUTOMATION_RULE_CODES))(
     'generates non-empty personalized content for %s',
