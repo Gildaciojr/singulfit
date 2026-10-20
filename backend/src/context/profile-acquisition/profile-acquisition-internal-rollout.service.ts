@@ -1068,14 +1068,23 @@ export class ProfileAcquisitionInternalRolloutService {
       readonly replyToExternalMessageId: string | null;
     },
   ): Promise<ProfileAcquisitionCaptureResult> {
-    const specification = this.questionSpecifications.forField(
-      cycle.field,
-      'MISSING_CONTEXTUAL_FIELD',
-    );
-    const answer = this.answerRecognizer.recognize(
-      specification,
-      message.content,
-    );
+    // Only the two forced modality questions restore a non-default specification.
+    const modalityPrompt =
+      cycle.field === CoachProfileAcquisitionField.TRAINING_MODALITY &&
+      (cycle.questionKind === 'RUNNING_MODALITY_CONFIRMATION' ||
+        cycle.questionKind === 'WALKING_OFFER');
+    const specification = modalityPrompt
+      ? this.questionSpecifications.forCycle(cycle.field, cycle.questionKind)
+      : this.questionSpecifications.forField(
+          cycle.field,
+          'MISSING_CONTEXTUAL_FIELD',
+        );
+    const answer = modalityPrompt
+      ? this.answerRecognizer.recognizeModalityPrompt(
+          specification,
+          message.content,
+        )
+      : this.answerRecognizer.recognize(specification, message.content);
     if (!(await this.responseIsContextual(cycle, message))) {
       return this.captureResult(
         false,
@@ -1224,6 +1233,13 @@ export class ProfileAcquisitionInternalRolloutService {
           cycle.field,
         );
       }
+      if (
+        modalityPrompt &&
+        (answer.disposition === 'DECLINED' || answer.disposition === 'DEFERRED')
+      ) {
+        // Declining a forced modality question never rewrites the saved modality.
+        return this.closeModalityPrompt(cycle, message, specification, answer);
+      }
       const command = this.mutationFactory.create({
         userId: cycle.userId,
         answer,
@@ -1339,6 +1355,57 @@ export class ProfileAcquisitionInternalRolloutService {
       });
       throw error;
     }
+  }
+
+  private async closeModalityPrompt(
+    cycle: NonNullable<ActiveCycle>,
+    message: {
+      readonly id: string;
+      readonly timestamp: Date;
+      readonly conversationId: string;
+    },
+    specification: ProfileQuestionSpecification,
+    answer: RecognizedProfileAnswer,
+  ): Promise<ProfileAcquisitionCaptureResult> {
+    const outcome = answer.disposition === 'DECLINED' ? 'DECLINED' : 'DEFERRED';
+    const completed = await this.cycleService.complete({
+      userId: cycle.userId,
+      cycleId: cycle.id,
+      outcome,
+      confirmationRequired: false,
+      resultCode: outcome + ':' + this.responseToken(message.id),
+      referenceDate: message.timestamp.toISOString(),
+    });
+    if (completed.status !== 'COMPLETED')
+      return this.captureResult(
+        true,
+        true,
+        false,
+        'DUPLICATE',
+        cycle.id,
+        cycle.field,
+      );
+    await this.publishQuestion({
+      userId: cycle.userId,
+      conversationId: message.conversationId,
+      sourceMessageId: message.id,
+      content:
+        specification.questionKind === 'WALKING_OFFER'
+          ? 'Tudo bem. Quando você conseguir correr um pouco sem parar, me diga quantos km e eu monto o plano de corrida.'
+          : 'Tudo bem. Quando quiser, me diga se prefere corrida ou força/academia.',
+    });
+    await this.audit(cycle.userId, cycle.id, {
+      event: outcome === 'DECLINED' ? 'ANSWER_DECLINED' : 'ANSWER_DEFERRED',
+      field: cycle.field,
+    });
+    return this.captureResult(
+      true,
+      false,
+      false,
+      outcome === 'DECLINED' ? 'ANSWER_DECLINED' : 'ANSWER_DEFERRED',
+      cycle.id,
+      cycle.field,
+    );
   }
 
   private async captureConfirmation(

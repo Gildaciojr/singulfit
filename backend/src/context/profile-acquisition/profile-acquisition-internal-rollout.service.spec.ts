@@ -2953,4 +2953,180 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
       /\bany\b|console\.log|Math\.random|Date\.now|@ts-ignore|TODO|FIXME/,
     );
   });
+
+  describe('running modality and capacity questions (20/10)', () => {
+    const owner = 'common-user-id';
+    function withRealRecognition(
+      field: CoachProfileAcquisitionField,
+      questionKind: string,
+      answer: string,
+    ) {
+      const s = subject('PRODUCTIVE');
+      const registry = new CoachProfileFieldRegistryService();
+      for (const [name, value] of [
+        [
+          'questionSpecifications',
+          new ProfileQuestionSpecificationService(registry),
+        ],
+        ['questionRealizer', new ProfileQuestionRealizerService()],
+        ['answerRecognizer', new ProfileAnswerRecognizerService(registry)],
+        [
+          'mutationFactory',
+          new CoachProfileMutationCommandFactoryService(registry),
+        ],
+      ] as const)
+        Object.defineProperty(s.service, name, { value });
+      s.prisma.coachProfileAcquisitionCycle.findFirst.mockResolvedValue({
+        ...activeCycle({
+          userId: owner,
+          field,
+          origin: 'WORKOUT_V2_PRODUCTIVE_GENERATION:workout-request-id',
+        }),
+        questionKind,
+      });
+      s.prisma.message.findFirst.mockResolvedValue({
+        id: 'answer-id',
+        content: answer,
+        timestamp: answerAt,
+        conversationId: 'conversation-id',
+        replyToExternalMessageId: null,
+      });
+      const capture = () =>
+        s.service.captureActiveResponse({
+          userId: owner,
+          messageId: 'answer-id',
+        });
+      const mutation = () =>
+        s.mutationService.execute.mock.calls[0]?.[0] as
+          | { userId: string; field: string; value: unknown; source: string }
+          | undefined;
+      const published = () =>
+        s.tx.outboundMessage.create.mock.calls.map(
+          (call) => (call[0] as { data: { content: string } }).data.content,
+        );
+      return { s, capture, mutation, published };
+    }
+
+    it.each([
+      ['WALKING_OFFER', 'sim', 'WALKING'],
+      ['WALKING_OFFER', 'caminhada', 'WALKING'],
+      ['RUNNING_MODALITY_CONFIRMATION', 'sim', 'RUNNING'],
+      ['RUNNING_MODALITY_CONFIRMATION', 'corrida', 'RUNNING'],
+      ['RUNNING_MODALITY_CONFIRMATION', 'academia', 'GYM_STRENGTH'],
+      ['RUNNING_MODALITY_CONFIRMATION', 'prefiro força', 'GYM_STRENGTH'],
+    ])(
+      '%s answer "%s" saves %s on the owner profile and resumes the request',
+      async (kind, answer, value) => {
+        const t = withRealRecognition(
+          CoachProfileAcquisitionField.TRAINING_MODALITY,
+          kind,
+          answer,
+        );
+        await expect(t.capture()).resolves.toMatchObject({
+          handled: true,
+          persisted: true,
+          continuationMessageId: 'answer-id',
+          originalRequestMessageId: 'workout-request-id',
+          originalIntent: 'WORKOUT',
+        });
+        expect(t.s.mutationService.execute).toHaveBeenCalledTimes(1);
+        expect(t.mutation()).toMatchObject({
+          userId: owner,
+          field: CoachProfileAcquisitionField.TRAINING_MODALITY,
+          value,
+          source: 'USER_REPORTED',
+        });
+        expect(
+          t.s.prisma.coachProfileAcquisitionCycle.findFirst,
+        ).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ userId: owner }),
+          }),
+        );
+      },
+    );
+
+    it('declining the walking offer never rewrites the saved modality', async () => {
+      const t = withRealRecognition(
+        CoachProfileAcquisitionField.TRAINING_MODALITY,
+        'WALKING_OFFER',
+        'não',
+      );
+      await expect(t.capture()).resolves.toMatchObject({
+        handled: true,
+        persisted: false,
+        reason: 'ANSWER_DECLINED',
+      });
+      expect(t.s.mutationService.execute).not.toHaveBeenCalled();
+      expect(t.s.cycles.complete).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'DECLINED' }),
+      );
+      expect(t.published().join(' ')).toContain('Tudo bem');
+    });
+
+    it('asks again when the running confirmation answer is only "não"', async () => {
+      const t = withRealRecognition(
+        CoachProfileAcquisitionField.TRAINING_MODALITY,
+        'RUNNING_MODALITY_CONFIRMATION',
+        'não',
+      );
+      await expect(t.capture()).resolves.toMatchObject({
+        persisted: false,
+        reason: 'ANSWER_INVALID',
+      });
+      expect(t.s.mutationService.execute).not.toHaveBeenCalled();
+      expect(t.published().join(' ')).toContain(
+        'Seu perfil está como corrida. Quer um treino de corrida ou prefere força/academia?',
+      );
+    });
+
+    it.each(['0', 'não consigo correr', 'nada', 'ainda não corro'])(
+      'saves capacity 0 for "%s"',
+      async (answer) => {
+        const t = withRealRecognition(
+          CoachProfileAcquisitionField.CURRENT_RUNNING_DISTANCE,
+          'INTEGER',
+          answer,
+        );
+        await expect(t.capture()).resolves.toMatchObject({ persisted: true });
+        expect(t.mutation()).toMatchObject({ userId: owner, value: 0 });
+      },
+    );
+
+    it.each(['20 minutos', 'uns 10 min'])(
+      'does not save "%s" and asks for km again',
+      async (answer) => {
+        const t = withRealRecognition(
+          CoachProfileAcquisitionField.CURRENT_RUNNING_DISTANCE,
+          'INTEGER',
+          answer,
+        );
+        await expect(t.capture()).resolves.toMatchObject({
+          persisted: false,
+          reason: 'ANSWER_INVALID',
+        });
+        expect(t.s.mutationService.execute).not.toHaveBeenCalled();
+        expect(t.published().join(' ')).toContain(
+          'Hoje você consegue correr quantos km sem parar? Se ainda não corre, responda 0.',
+        );
+      },
+    );
+
+    it('does not save or resume twice for a resent answer', async () => {
+      const t = withRealRecognition(
+        CoachProfileAcquisitionField.TRAINING_MODALITY,
+        'WALKING_OFFER',
+        'sim',
+      );
+      t.s.cycles.claimResponse.mockResolvedValue({
+        status: 'DUPLICATE',
+        cycleId: 'cycle-id',
+      });
+      await expect(t.capture()).resolves.toMatchObject({
+        duplicated: true,
+        reason: 'DUPLICATE',
+      });
+      expect(t.s.mutationService.execute).not.toHaveBeenCalled();
+    });
+  });
 });

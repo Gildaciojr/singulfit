@@ -68,7 +68,16 @@ export interface ProfileAcquisitionConversationContext {
   readonly sessionDurationMinutes?: ProfileAcquisitionContextValue<number>;
   readonly requiresWorkoutCalendar?: boolean;
   readonly requiresRunningDistanceProfile?: boolean;
+  /** Any RUNNING plan needs the current continuous running capacity (0 allowed). */
+  readonly requiresRunningCapacityProfile?: boolean;
+  /**
+   * Forces one explicit TRAINING_MODALITY question before a RUNNING plan:
+   * confirm a profile-only RUNNING, or offer walking when capacity is 0.
+   */
+  readonly runningModalityPrompt?: RunningModalityPrompt;
 }
+
+export type RunningModalityPrompt = 'CONFIRM_PROFILE_RUNNING' | 'OFFER_WALKING';
 
 export const PROFILE_ACQUISITION_FIELD = {
   DISPLAY_NAME: 'DISPLAY_NAME',
@@ -196,7 +205,9 @@ export type ProfileAcquisitionReason =
   | 'CONTEXT_NOT_RELEVANT'
   | 'DEPENDENCY_NOT_MET'
   | 'RECENTLY_ASKED_COOLDOWN'
-  | 'RECENTLY_DECLINED_COOLDOWN';
+  | 'RECENTLY_DECLINED_COOLDOWN'
+  | 'PROFILE_RUNNING_CONFIRMATION'
+  | 'RUNNING_CAPACITY_ZERO_WALKING_OFFER';
 
 export interface ProfileAcquisitionCandidate {
   readonly field: ProfileAcquisitionField;

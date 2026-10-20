@@ -8,7 +8,14 @@ import {
 } from '../workout/v2/workout-generation-authorization.policy';
 import { hasWorkoutEffectRefusal } from '../conversation/understanding/planning-request-polarity.policy';
 import { productiveWorkoutProfileFacts } from '../context/profile-acquisition/productive-profile-facts';
-import { type NutritionArtifactType } from '@prisma/client';
+import {
+  CoachProfileAcquisitionField,
+  CoachProfileValueSource,
+  CoachProfileValueStatus,
+  type NutritionArtifactType,
+} from '@prisma/client';
+import { runningPlanningGate } from './running-planning-gate.policy';
+import type { WorkoutModalityResolution } from '../workout/v2/workout-modality-resolution.service';
 import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
 import { ConversationMessageNormalizerService } from '../conversation/understanding/conversation-message-normalizer.service';
@@ -50,6 +57,7 @@ import type { WorkoutReasoningResult } from '../workout-reasoning/workout-reason
 import {
   WORKOUT_ARTIFACT_TYPE,
   WORKOUT_MODALITY,
+  type WorkoutModality,
 } from '../workout/v2/workout-planning-artifact.contract';
 import { GenerateWorkoutPlanV2InputBuilder } from '../workout/v2/generate-workout-plan-v2-input.builder';
 import type {
@@ -836,13 +844,21 @@ export class CoachPlanningExecutionService {
       intent,
       runtime?.currentMessage,
     );
+    const workoutRequest = intent === 'WORKOUT' || intent === 'BOTH';
+    // A resumed request follows the modality the user explicitly chose after it
+    // (e.g. "academia" to the confirmation, "sim" to the walking offer).
+    const answeredModality = workoutRequest
+      ? await this.modalityAnsweredAfterRequest(userId, runtime)
+      : null;
+    const supplied = answeredModality
+      ? this.answeredModalityResolution(answeredModality)
+      : runtime?.planningDecision?.workoutModalityResolution;
     const baseWorkoutContext =
-      (intent === 'WORKOUT' || intent === 'BOTH') &&
-      this.workoutPlanningInputBuilder
-        ? runtime?.planningDecision?.workoutModalityResolution
+      workoutRequest && this.workoutPlanningInputBuilder
+        ? supplied
           ? await this.workoutPlanningInputBuilder.resolveDeclaredContext(
-              runtime.currentMessage,
-              runtime.planningDecision.workoutModalityResolution,
+              runtime?.currentMessage,
+              supplied,
             )
           : await this.workoutPlanningInputBuilder.resolveDeclaredContext(
               runtime?.currentMessage,
@@ -907,15 +923,17 @@ export class CoachPlanningExecutionService {
         !readRequested &&
         mutation.status === 'NOT_A_MUTATION',
     );
-    const profileAcquisitionContext =
-      (intent === 'WORKOUT' || intent === 'BOTH') &&
-      !readRequested &&
-      mutation.status === 'NOT_A_MUTATION'
-        ? productiveWorkoutProfileFacts(
+    const workoutCreation =
+      workoutRequest && !readRequested && mutation.status === 'NOT_A_MUTATION';
+    const profileAcquisitionContext = workoutCreation
+      ? Object.freeze({
+          ...productiveWorkoutProfileFacts(
             runtime?.currentMessage ?? '',
             baseProfileAcquisitionContext,
-          )
-        : baseProfileAcquisitionContext;
+          ),
+          ...(await this.runningGate(userId, snapshot, declaredWorkoutContext)),
+        })
+      : baseProfileAcquisitionContext;
     const adaptiveDecision = this.collector.decide(
       this.collectorInput(snapshot, adaptation, profileAcquisitionContext),
     );
@@ -980,6 +998,118 @@ export class CoachPlanningExecutionService {
       workoutMutationReady: mutation.status === 'READY',
       workoutV2Response,
       profileAcquisitionContext,
+    });
+  }
+
+  /** Confirmation, capacity and walking-offer gates for a RUNNING request. */
+  private async runningGate(
+    userId: string,
+    snapshot: CoachProfileSnapshot,
+    declared: WorkoutRecognizedContext | undefined,
+  ) {
+    const declaredModality =
+      declared?.modality &&
+      (declared.modality.status === 'CONFIRMED' ||
+        declared.modality.status === 'INFERRED')
+        ? declared.modality.value
+        : null;
+    const profile = snapshot.training?.preferredModality;
+    const profileModality =
+      profile &&
+      'value' in profile &&
+      (profile.status === 'KNOWN' || profile.status === 'INFERRED')
+        ? profile.value
+        : null;
+    const declaredCapacity =
+      declared?.currentRunningDistanceKm?.status === 'CONFIRMED'
+        ? declared.currentRunningDistanceKm.value
+        : null;
+    const stored = snapshot.training?.currentRunningDistanceKm;
+    const storedCapacity =
+      stored && 'value' in stored && stored.status === 'KNOWN'
+        ? stored.value
+        : null;
+    return runningPlanningGate({
+      declaredModality,
+      profileModality,
+      profileModalityExplicit:
+        declaredModality !== null || profileModality !== 'RUNNING'
+          ? true
+          : await this.profileModalityExplicit(userId),
+      runningCapacityKm: declaredCapacity ?? storedCapacity,
+    });
+  }
+
+  /** Only this user's own active value; an answer or profile edit by the user counts. */
+  private async profileModalityExplicit(userId: string): Promise<boolean> {
+    if (!this.prisma) return true;
+    const value = await this.prisma.coachProfileFieldValue.findFirst({
+      where: {
+        userId,
+        field: CoachProfileAcquisitionField.TRAINING_MODALITY,
+        isActive: true,
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: { source: true, status: true },
+    });
+    const explicitSources: readonly CoachProfileValueSource[] = [
+      CoachProfileValueSource.USER_CONFIRMED,
+      CoachProfileValueSource.USER_REPORTED,
+      CoachProfileValueSource.PROFILE_UPDATE,
+    ];
+    return (
+      value?.status === CoachProfileValueStatus.CONFIRMED &&
+      explicitSources.includes(value.source)
+    );
+  }
+
+  private async modalityAnsweredAfterRequest(
+    userId: string,
+    runtime: CoachPlanningRuntimeContext | undefined,
+  ): Promise<WorkoutModality | null> {
+    if (!this.prisma || !runtime?.originalRequestMessageId) return null;
+    const original = await this.prisma.message.findFirst({
+      where: {
+        id: runtime.originalRequestMessageId,
+        conversation: { userId },
+      },
+      select: { timestamp: true },
+    });
+    if (!original) return null;
+    const answered = await this.prisma.coachProfileFieldValue.findFirst({
+      where: {
+        userId,
+        field: CoachProfileAcquisitionField.TRAINING_MODALITY,
+        isActive: true,
+        status: CoachProfileValueStatus.CONFIRMED,
+        source: {
+          in: [
+            CoachProfileValueSource.USER_REPORTED,
+            CoachProfileValueSource.USER_CONFIRMED,
+          ],
+        },
+        createdAt: { gt: original.timestamp },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { textValue: true },
+    });
+    const value = answered?.textValue;
+    const modalities: readonly string[] = Object.values(WORKOUT_MODALITY);
+    return value && modalities.includes(value)
+      ? (value as WorkoutModality)
+      : null;
+  }
+
+  private answeredModalityResolution(
+    modality: WorkoutModality,
+  ): WorkoutModalityResolution {
+    return Object.freeze({
+      modality,
+      confidence: 'HIGH',
+      source: 'DETERMINISTIC',
+      action: 'PLAN_REQUEST',
+      runningTransitionPermission: 'UNSPECIFIED',
+      runningTransitionAuthorized: false,
     });
   }
 

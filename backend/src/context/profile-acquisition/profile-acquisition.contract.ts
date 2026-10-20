@@ -185,7 +185,11 @@ export type ProfileQuestionKind =
   | 'BOOLEAN'
   | 'TIME'
   | 'TIME_LIST'
-  | 'SHORT_TEXT_LIST';
+  | 'SHORT_TEXT_LIST'
+  /** TRAINING_MODALITY: confirm a RUNNING that only exists in the profile. */
+  | 'RUNNING_MODALITY_CONFIRMATION'
+  /** TRAINING_MODALITY: running capacity is 0; "sim" accepts walking. */
+  | 'WALKING_OFFER';
 export type ProfileResponseType =
   | 'OPTION'
   | 'OPTION_LIST'

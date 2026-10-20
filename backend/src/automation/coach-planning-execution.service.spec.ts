@@ -1857,4 +1857,256 @@ describe('CoachPlanningExecutionService', () => {
     expect(transaction.userGoalClassification.upsert).not.toHaveBeenCalled();
     expect(dispatcher.dispatchStructured).not.toHaveBeenCalled();
   });
+
+  describe('running gate in the productive acquisition context (20/10)', () => {
+    const datum = <T>(value: T) =>
+      Object.freeze({ status: 'KNOWN' as const, value, sources: [] });
+    const unknown = Object.freeze({ status: 'UNKNOWN' as const, sources: [] });
+    function runningSubject(options: {
+      readonly declaredModality?: 'RUNNING' | 'GYM_STRENGTH';
+      readonly profileModality?: string;
+      readonly capacityKm?: number;
+      readonly storedSource?: string;
+      readonly answeredModality?: string;
+      readonly originalRequestMessageId?: string;
+    }) {
+      const snapshot = Object.freeze({
+        completion: Object.freeze({ overall: 'PARTIAL', sections: [] }),
+        longitudinal: Object.freeze({
+          latestProgressWeightKg: unknown,
+          goalProgression: unknown,
+          nutritionEvolution: unknown,
+        }),
+        training: Object.freeze({
+          preferredModality: options.profileModality
+            ? datum(options.profileModality)
+            : unknown,
+          currentRunningDistanceKm:
+            options.capacityKm === undefined
+              ? unknown
+              : datum(options.capacityKm),
+        }),
+      }) as unknown as CoachProfileSnapshot;
+      const recognizedContext = Object.freeze(
+        options.declaredModality
+          ? {
+              modality: Object.freeze({
+                status: 'CONFIRMED' as const,
+                value: options.declaredModality,
+              }),
+            }
+          : {},
+      );
+      const decision = Object.freeze({
+        recognizedIntent: 'WORKOUT_PLAN_REQUEST',
+        goal: 'ASK_PROFILE_INFORMATION',
+        reason: 'PROFILE_INFORMATION_REQUIRED',
+        targetPlan: 'WORKOUT',
+        profileCompletionState: 'PARTIAL',
+        canExecute: false,
+        confidence: 'HIGH',
+        selectedProfileField: 'TRAINING_MODALITY',
+        metPreconditions: Object.freeze([]),
+        missingPreconditions: Object.freeze([]),
+        pendingDependencies: Object.freeze([]),
+      }) satisfies ConversationGoalDecision;
+      const workoutBuilder = {
+        resolveDeclaredContext: jest.fn().mockReturnValue(recognizedContext),
+        build: jest.fn(),
+      };
+      const collector = {
+        decide: jest.fn().mockReturnValue(Object.freeze({})),
+      };
+      const service = new CoachPlanningExecutionService(
+        {
+          dispatchStructured: jest.fn().mockResolvedValue({
+            content: '',
+            executor: 'PROFILE_ACQUISITION',
+            generationCompleted: false,
+            fallbackApplied: false,
+          }),
+        } as unknown as CoachPlanningExecutionDispatcherService,
+        {
+          build: jest.fn().mockResolvedValue(snapshot),
+        } as unknown as CoachProfileSnapshotBuilder,
+        {
+          adapt: jest.fn().mockReturnValue({
+            recognizedIntent: 'WORKOUT_PLAN_REQUEST',
+            planTarget: 'WORKOUT',
+            acquisitionIntent: Object.freeze({}),
+          }),
+        } as unknown as LegacyCoachIntentAdapter,
+        collector as unknown as CoachAdaptiveProfileCollectorService,
+        {
+          plan: jest.fn().mockReturnValue(decision),
+        } as unknown as ConversationGoalPlannerService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        workoutBuilder as unknown as GenerateWorkoutPlanV2InputBuilder,
+      );
+      const fieldValue = jest.fn((query: { where: { createdAt?: unknown } }) =>
+        Promise.resolve(
+          query.where.createdAt
+            ? options.answeredModality
+              ? { textValue: options.answeredModality }
+              : null
+            : options.storedSource
+              ? { source: options.storedSource, status: 'CONFIRMED' }
+              : null,
+        ),
+      );
+      const message = jest.fn().mockResolvedValue({
+        content: 'monta um treino pra mim agora',
+        timestamp: new Date('2026-10-20T12:00:00Z'),
+      });
+      Object.defineProperty(service, 'prisma', {
+        value: {
+          message: { findFirst: message },
+          coachProfileFieldValue: { findFirst: fieldValue },
+        },
+      });
+      const run = () =>
+        service.executeStructured('user-id', 'WORKOUT', {
+          conversationId: 'conversation-id',
+          messageId: 'request-id',
+          correlationId: 'request-id',
+          profileId: 'profile-id',
+          currentMessage: 'monta um treino pra mim agora',
+          referenceDate: new Date('2026-10-20T12:05:00.000Z'),
+          ...(options.originalRequestMessageId
+            ? { originalRequestMessageId: options.originalRequestMessageId }
+            : {}),
+        });
+      const context = () =>
+        (
+          collector.decide.mock.calls[0][0] as {
+            conversationContext: Record<string, unknown>;
+          }
+        ).conversationContext;
+      return { run, context, fieldValue, message, workoutBuilder };
+    }
+
+    it('confirms a profile-only running that only came from onboarding', async () => {
+      const s = runningSubject({
+        profileModality: 'RUNNING',
+        storedSource: 'ONBOARDING',
+      });
+      await s.run();
+      expect(s.context()).toMatchObject({
+        runningModalityPrompt: 'CONFIRM_PROFILE_RUNNING',
+      });
+      expect(s.fieldValue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: 'user-id',
+            field: 'TRAINING_MODALITY',
+            isActive: true,
+          }),
+        }),
+      );
+    });
+
+    it.each(['USER_REPORTED', 'USER_CONFIRMED', 'PROFILE_UPDATE'])(
+      'does not ask again after the user chose running explicitly (%s)',
+      async (storedSource) => {
+        const s = runningSubject({ profileModality: 'RUNNING', storedSource });
+        await s.run();
+        expect(s.context().runningModalityPrompt).toBeUndefined();
+        expect(s.context()).toMatchObject({
+          requiresRunningCapacityProfile: true,
+        });
+      },
+    );
+
+    it('does not confirm a modality declared in the message', async () => {
+      const s = runningSubject({
+        profileModality: 'RUNNING',
+        declaredModality: 'RUNNING',
+        storedSource: 'ONBOARDING',
+      });
+      await s.run();
+      expect(s.context().runningModalityPrompt).toBeUndefined();
+      expect(s.context().requiresRunningCapacityProfile).toBe(true);
+      expect(s.fieldValue).not.toHaveBeenCalled();
+    });
+
+    it('offers walking instead of running with capacity 0', async () => {
+      const s = runningSubject({
+        profileModality: 'RUNNING',
+        storedSource: 'USER_REPORTED',
+        capacityKm: 0,
+      });
+      await s.run();
+      expect(s.context()).toMatchObject({
+        runningModalityPrompt: 'OFFER_WALKING',
+      });
+    });
+
+    it('leaves other modalities without any running gate', async () => {
+      const s = runningSubject({
+        profileModality: 'GYM_STRENGTH',
+        storedSource: 'ONBOARDING',
+      });
+      await s.run();
+      expect(s.context().runningModalityPrompt).toBeUndefined();
+      expect(s.context().requiresRunningCapacityProfile).toBeUndefined();
+      expect(s.fieldValue).not.toHaveBeenCalled();
+    });
+
+    it('resumes the original request with the modality answered after it', async () => {
+      const s = runningSubject({
+        profileModality: 'WALKING',
+        declaredModality: 'RUNNING',
+        answeredModality: 'WALKING',
+        originalRequestMessageId: 'original-request-id',
+      });
+      await s.run();
+      expect(s.message).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: 'original-request-id',
+            conversation: { userId: 'user-id' },
+          },
+        }),
+      );
+      expect(s.fieldValue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            userId: 'user-id',
+            createdAt: { gt: new Date('2026-10-20T12:00:00Z') },
+          }),
+        }),
+      );
+      expect(s.workoutBuilder.resolveDeclaredContext).toHaveBeenCalledWith(
+        'monta um treino pra mim agora',
+        expect.objectContaining({
+          modality: 'WALKING',
+          action: 'PLAN_REQUEST',
+        }),
+      );
+    });
+
+    it('keeps the declared modality when nothing was answered after the request', async () => {
+      const s = runningSubject({
+        profileModality: 'RUNNING',
+        declaredModality: 'RUNNING',
+        originalRequestMessageId: 'original-request-id',
+      });
+      await s.run();
+      expect(s.workoutBuilder.resolveDeclaredContext).toHaveBeenCalledWith(
+        'monta um treino pra mim agora',
+      );
+    });
+  });
 });

@@ -378,7 +378,8 @@ const FIELD_DEFINITIONS: CoachProfileFieldDefinitionMap = Object.freeze({
     domain: 'TRAINING',
     valueType: CoachProfileValueType.INTEGER,
     priority: 'CRITICAL',
-    minimum: 1,
+    // 0 = does not run yet; a real answer that gates running plans.
+    minimum: 0,
     consumers: [SNAPSHOT, COLLECTOR, WORKOUT],
   }),
 });

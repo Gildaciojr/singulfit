@@ -577,7 +577,24 @@ export class CoachAdaptiveProfileCollectorService {
     const active =
       definition.intents.includes(input.intent) &&
       (!runningDistanceField ||
-        input.conversationContext.requiresRunningDistanceProfile === true);
+        input.conversationContext.requiresRunningDistanceProfile === true ||
+        (definition.field ===
+          PROFILE_ACQUISITION_FIELD.CURRENT_RUNNING_DISTANCE &&
+          input.conversationContext.requiresRunningCapacityProfile === true));
+    const prompt = this.modalityPrompt(definition.field, input);
+    if (prompt)
+      return Object.freeze({
+        field: definition.field,
+        domain: definition.domain,
+        importance: definition.importance,
+        state: PROFILE_ACQUISITION_STATE.READY_TO_ASK,
+        knowledgeStatus: datum.status,
+        confirmationPolicy: definition.confirmationPolicy,
+        dependencies: definition.dependencies,
+        unmetDependencies: NO_DEPENDENCIES,
+        blocksPlans: Object.freeze(['WORKOUT'] as const),
+        reason: prompt,
+      });
     const interaction = interactions.get(definition.field);
     const dependencies = definition.dependencies;
     const dependencyNotApplicable = dependencies.some(
@@ -777,6 +794,8 @@ export class CoachAdaptiveProfileCollectorService {
       ProfileAcquisitionInteraction
     >,
   ): boolean {
+    // A forced modality question is never satisfied by the stored value it questions.
+    if (this.modalityPrompt(definition.field, input)) return false;
     if (
       this.contextualValue(definition.field, input.conversationContext)
         ?.evidence === 'EXPLICIT'
@@ -809,6 +828,13 @@ export class CoachAdaptiveProfileCollectorService {
       input.conversationContext.requiresRunningDistanceProfile &&
       (definition.field === PROFILE_ACQUISITION_FIELD.TARGET_DISTANCE ||
         definition.field === PROFILE_ACQUISITION_FIELD.CURRENT_RUNNING_DISTANCE)
+    )
+      return Object.freeze(['WORKOUT']);
+    if (
+      (input.conversationContext.requiresRunningCapacityProfile &&
+        definition.field ===
+          PROFILE_ACQUISITION_FIELD.CURRENT_RUNNING_DISTANCE) ||
+      this.modalityPrompt(definition.field, input)
     )
       return Object.freeze(['WORKOUT']);
     if (
@@ -982,6 +1008,11 @@ export class CoachAdaptiveProfileCollectorService {
     right: ProfileAcquisitionCandidate,
     intent: ProfileAcquisitionIntent,
   ): number {
+    // The modality decides which other fields matter, so it is asked first.
+    const forced =
+      Number(this.isModalityPromptReason(right.reason)) -
+      Number(this.isModalityPromptReason(left.reason));
+    if (forced !== 0) return forced;
     const importance =
       this.importanceOrder(left.importance) -
       this.importanceOrder(right.importance);
@@ -993,6 +1024,32 @@ export class CoachAdaptiveProfileCollectorService {
     if (contextual !== 0) return contextual;
 
     return left.field.localeCompare(right.field, 'en');
+  }
+
+  private modalityPrompt(
+    field: ProfileAcquisitionField,
+    input: CoachAdaptiveProfileCollectorInput,
+  ): ProfileAcquisitionReason | null {
+    if (field !== PROFILE_ACQUISITION_FIELD.TRAINING_MODALITY) return null;
+    switch (input.conversationContext.runningModalityPrompt) {
+      case 'CONFIRM_PROFILE_RUNNING':
+        // A modality declared in the request is never questioned.
+        return input.conversationContext.modality?.evidence === 'EXPLICIT'
+          ? null
+          : 'PROFILE_RUNNING_CONFIRMATION';
+      // Capacity 0 offers walking even when running was declared explicitly.
+      case 'OFFER_WALKING':
+        return 'RUNNING_CAPACITY_ZERO_WALKING_OFFER';
+      default:
+        return null;
+    }
+  }
+
+  private isModalityPromptReason(reason: ProfileAcquisitionReason): boolean {
+    return (
+      reason === 'PROFILE_RUNNING_CONFIRMATION' ||
+      reason === 'RUNNING_CAPACITY_ZERO_WALKING_OFFER'
+    );
   }
 
   private contextOrder(

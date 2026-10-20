@@ -697,6 +697,8 @@ describe('Workout Planning Engine V2', () => {
           sessionDurationMinutes: known(45),
           perceivedConditioning: known(advanced ? 'HIGH' : 'LOW'),
           environment: known('FULL_GYM'),
+          // Running readiness requires a known capacity.
+          currentRunningDistanceKm: known(2),
         },
       };
     };
@@ -2253,5 +2255,94 @@ describe('Workout Planning Engine V2', () => {
       ),
     ).toThrow('unexpectedProperty');
     expect(() => parser.parse('{bad')).toThrow('JSON inválido');
+  });
+
+  describe('running capacity readiness (20/10)', () => {
+    const evaluate = (
+      modality: Parameters<typeof recognized>[0],
+      options: Parameters<typeof recognized>[2] = {},
+    ) =>
+      new WorkoutPlanningReadinessService().evaluate(
+        snapshot(),
+        'WEEKLY_PLAN',
+        modality,
+        recognized(modality, ['BODYWEIGHT'], {
+          environment: 'STREET',
+          ...options,
+        }),
+        false,
+      );
+
+    it('requires the current capacity for any running plan', () => {
+      const readiness = evaluate('RUNNING');
+      expect(readiness.requiredFields).toContain('CURRENT_RUNNING_DISTANCE');
+      expect(readiness.missingFields).toContain('CURRENT_RUNNING_DISTANCE');
+      expect(readiness.status).toBe('BLOCKED');
+    });
+
+    it('is ready with a positive capacity', () => {
+      const readiness = evaluate('RUNNING', { currentRunningDistanceKm: 3 });
+      expect(readiness.missingFields).toEqual([]);
+      expect(readiness.status).toBe('READY');
+    });
+
+    it('never treats capacity 0 as enough to run', () => {
+      const readiness = evaluate('RUNNING', { currentRunningDistanceKm: 0 });
+      expect(readiness.missingFields).toContain('CURRENT_RUNNING_DISTANCE');
+      expect(readiness.status).toBe('BLOCKED');
+    });
+
+    it('keeps COMPLETE_DISTANCE requiring both distances', () => {
+      const missing = evaluate('RUNNING', { objective: 'COMPLETE_DISTANCE' });
+      expect(missing.missingFields).toEqual(
+        expect.arrayContaining(['TARGET_DISTANCE', 'CURRENT_RUNNING_DISTANCE']),
+      );
+      const ready = evaluate('RUNNING', {
+        objective: 'COMPLETE_DISTANCE',
+        targetDistanceKm: 5,
+        currentRunningDistanceKm: 2,
+      });
+      expect(ready.missingFields).toEqual([]);
+      expect(
+        ready.requiredFields.filter((f) => f === 'CURRENT_RUNNING_DISTANCE'),
+      ).toHaveLength(1);
+    });
+
+    it.each(['GYM_STRENGTH', 'WALKING', 'HOME_WORKOUT'] as const)(
+      'does not ask a running capacity for %s',
+      (modality) => {
+        expect(evaluate(modality).requiredFields).not.toContain(
+          'CURRENT_RUNNING_DISTANCE',
+        );
+      },
+    );
+
+    it('never calls the AI for running without a known capacity', async () => {
+      const ai = {
+        createStandaloneJob: jest.fn(),
+        runTextJob: jest.fn(),
+        failJob: jest.fn(),
+      };
+      const engine = await engineWith(ai);
+      const builder = new GenerateWorkoutPlanV2InputBuilder(
+        {} as CoachProfileSnapshotBuilder,
+        {} as PrismaService,
+      );
+      const { generationInput } = await builder.build({
+        userId: 'fictional-runner',
+        profileId: 'fictional-runner-profile',
+        snapshot: snapshot(),
+        currentMessage: 'Quero correr na rua 3x por semana',
+        referenceDate,
+      });
+      expect(
+        engine.prepare(generationInput).readiness?.missingFields,
+      ).toContain('CURRENT_RUNNING_DISTANCE');
+      await expect(engine.generateCandidate(generationInput)).rejects.toThrow(
+        'Geração de treino bloqueada',
+      );
+      expect(ai.createStandaloneJob).not.toHaveBeenCalled();
+      expect(ai.runTextJob).not.toHaveBeenCalled();
+    });
   });
 });

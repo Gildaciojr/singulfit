@@ -156,7 +156,7 @@ const TEMPLATE: Readonly<Record<CoachProfileAcquisitionField, string>> =
     TARGET_DISTANCE:
       'Qual distância você quer conseguir completar? Pode responder em km.',
     CURRENT_RUNNING_DISTANCE:
-      'Hoje, aproximadamente quantos quilômetros você consegue correr de forma contínua?',
+      'Hoje você consegue correr quantos km sem parar? Se ainda não corre, responda 0.',
   });
 
 @Injectable()
@@ -174,7 +174,37 @@ export class ProfileQuestionSpecificationService {
       candidate.state === 'WAITING_CONFIRMATION'
         ? 'CONFIRMATION_REQUIRED'
         : 'MISSING_CONTEXTUAL_FIELD';
+    if (candidate.reason === 'PROFILE_RUNNING_CONFIRMATION')
+      return this.forModalityPrompt('RUNNING_MODALITY_CONFIRMATION');
+    if (candidate.reason === 'RUNNING_CAPACITY_ZERO_WALKING_OFFER')
+      return this.forModalityPrompt('WALKING_OFFER');
     return this.forField(field, reason);
+  }
+
+  /** The stored cycle questionKind restores the exact question that was asked. */
+  forCycle(
+    field: CoachProfileAcquisitionField,
+    questionKind: string,
+  ): ProfileQuestionSpecification {
+    return field === CoachProfileAcquisitionField.TRAINING_MODALITY &&
+      (questionKind === 'RUNNING_MODALITY_CONFIRMATION' ||
+        questionKind === 'WALKING_OFFER')
+      ? this.forModalityPrompt(questionKind)
+      : this.forField(field, 'MISSING_CONTEXTUAL_FIELD');
+  }
+
+  private forModalityPrompt(
+    questionKind: 'RUNNING_MODALITY_CONFIRMATION' | 'WALKING_OFFER',
+  ): ProfileQuestionSpecification {
+    const base = this.forField(
+      CoachProfileAcquisitionField.TRAINING_MODALITY,
+      'MISSING_CONTEXTUAL_FIELD',
+    );
+    return Object.freeze({
+      ...base,
+      questionKind,
+      templateCode: `PROFILE_QUESTION_TRAINING_MODALITY_${questionKind}_V${base.version}`,
+    });
   }
 
   fromSelectedField(
@@ -270,7 +300,12 @@ export class ProfileQuestionRealizerService {
       field: specification.field,
       templateCode: specification.templateCode,
       templateVersion: specification.version,
-      text: TEMPLATE[specification.field],
+      text:
+        specification.questionKind === 'RUNNING_MODALITY_CONFIRMATION'
+          ? 'Seu perfil está como corrida. Quer um treino de corrida ou prefere força/academia?'
+          : specification.questionKind === 'WALKING_OFFER'
+            ? 'Para começar a correr com segurança, posso montar um plano de caminhada progressiva. Quer?'
+            : TEMPLATE[specification.field],
     });
   }
 

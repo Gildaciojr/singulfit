@@ -110,6 +110,39 @@ export class ProfileAnswerRecognizerService {
     });
   }
 
+  /**
+   * Answers to the two forced TRAINING_MODALITY questions. A plain yes answers
+   * the question that was asked: walking for the offer, running for the
+   * confirmation. Named modalities ("academia") still use the canonical match.
+   */
+  recognizeModalityPrompt(
+    specification: Pick<
+      ProfileQuestionSpecification,
+      'field' | 'confirmationPolicy' | 'reasonCode' | 'questionKind'
+    >,
+    rawAnswer: string,
+  ): RecognizedProfileAnswer {
+    const confirmation = this.recognizeConfirmation(rawAnswer).disposition;
+    if (confirmation === 'CONFIRMED')
+      return Object.freeze({
+        field: specification.field,
+        disposition: 'RECOGNIZED',
+        valueType: CoachProfileValueType.TEXT,
+        value:
+          specification.questionKind === 'WALKING_OFFER'
+            ? 'WALKING'
+            : 'RUNNING',
+        confidence: 'DETERMINISTIC',
+        reasonCode: 'DETERMINISTIC_MATCH',
+        confirmationRequired: false,
+      });
+    if (confirmation === 'REJECTED')
+      return specification.questionKind === 'WALKING_OFFER'
+        ? this.result(specification, 'DECLINED', 'USER_DECLINED')
+        : this.result(specification, 'UNKNOWN', 'AMBIGUOUS_ANSWER');
+    return this.recognize(specification, rawAnswer);
+  }
+
   recognizeConfirmation(rawAnswer: string): RecognizedProfileConfirmation {
     const normalized = this.normalize(rawAnswer.trim())
       .replace(/[.!?]+$/u, '')
@@ -317,7 +350,7 @@ export class ProfileAnswerRecognizerService {
     switch (field) {
       case CoachProfileAcquisitionField.TRAINING_MODALITY:
         return this.first(normalized, [
-          ['GYM_STRENGTH', /academia|musculacao/],
+          ['GYM_STRENGTH', /academia|musculacao|\bforca\b/],
           ['HOME_WORKOUT', /casa|home/],
           ['RUNNING', /corrida|correr/],
           ['CYCLING', /bike|bicicleta|ciclismo/],
@@ -432,9 +465,21 @@ export class ProfileAnswerRecognizerService {
       case CoachProfileAcquisitionField.DAILY_TRAINING_WINDOWS:
         return this.textList(original);
       case CoachProfileAcquisitionField.TARGET_DISTANCE:
-      case CoachProfileAcquisitionField.CURRENT_RUNNING_DISTANCE:
         return this.distanceMeters(normalized);
+      case CoachProfileAcquisitionField.CURRENT_RUNNING_DISTANCE:
+        return this.runningCapacityMeters(normalized);
     }
+  }
+
+  /** Current capacity: 0 is a real answer ("ainda não corro"); minutes are not km. */
+  private runningCapacityMeters(value: string): number | undefined {
+    if (
+      /^(?:0+(?:[,.]0+)?\s*(?:km|quilometros?|kilometros?|m|metros?)?|zero|nada|nenhum|nenhuma|(?:eu )?(?:ainda )?nao (?:consigo|corro)(?: correr)?(?: nada)?(?: ainda)?)$/u.test(
+        value,
+      )
+    )
+      return 0;
+    return this.distanceMeters(value);
   }
 
   private distanceMeters(value: string): number | undefined {

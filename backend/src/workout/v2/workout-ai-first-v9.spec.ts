@@ -824,6 +824,10 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
                     : null,
                 ),
             },
+            // The running gate reads only this user's own saved modality.
+            coachProfileFieldValue: {
+              findFirst: () => Promise.resolve(null),
+            },
           },
         });
         const response = await coach.executeStructured(

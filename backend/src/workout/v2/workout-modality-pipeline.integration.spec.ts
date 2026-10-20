@@ -109,6 +109,8 @@ describe('Understanding → builder → engine → parser/validator → formatte
         environment: knownDatum(
           text.includes('crossfit') ? 'CROSSFIT_BOX' : 'STREET',
         ),
+        // Running readiness requires a known capacity (gate covered in its own specs).
+        currentRunningDistanceKm: knownDatum(2),
         ...trainingOverrides,
       },
     };

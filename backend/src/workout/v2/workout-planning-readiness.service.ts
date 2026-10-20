@@ -51,6 +51,13 @@ export class WorkoutPlanningReadinessService {
     ) {
       requiredFields.push(...RUNNING_COMPLETE_DISTANCE_REQUIRED_FIELDS);
     }
+    // Any running plan needs a known current capacity (resolved modality,
+    // including a profile fallback), never invented by the generator.
+    if (
+      modality === WORKOUT_MODALITY.RUNNING &&
+      !requiredFields.includes('CURRENT_RUNNING_DISTANCE')
+    )
+      requiredFields.push('CURRENT_RUNNING_DISTANCE');
     const availableFields: WorkoutReadinessField[] = [];
     const missingFields: WorkoutReadinessField[] = [];
     const confirmationRequiredFields: WorkoutReadinessField[] = [];
@@ -71,6 +78,16 @@ export class WorkoutPlanningReadinessService {
     ) {
       this.markMissing('EQUIPMENT', availableFields, missingFields);
     }
+    // Capacity 0 ("ainda não corro") is known, but never enough to run.
+    if (
+      modality === WORKOUT_MODALITY.RUNNING &&
+      (this.runningCapacityKm(snapshot, recognized) ?? 1) <= 0
+    )
+      this.markMissing(
+        'CURRENT_RUNNING_DISTANCE',
+        availableFields,
+        missingFields,
+      );
 
     const safetyFlags: WorkoutSafetyFlag[] = [
       ...(recognized.safetySignals ?? []),
@@ -240,6 +257,16 @@ export class WorkoutPlanningReadinessService {
       default:
         return null;
     }
+  }
+
+  private runningCapacityKm(
+    snapshot: CoachProfileSnapshot,
+    recognized: WorkoutRecognizedContext,
+  ): number | null {
+    const declared = recognized.currentRunningDistanceKm;
+    if (declared && declared.status !== 'NOT_SET') return declared.value;
+    const stored = snapshot.training.currentRunningDistanceKm;
+    return stored && 'value' in stored ? stored.value : null;
   }
 
   private availableEquipment(

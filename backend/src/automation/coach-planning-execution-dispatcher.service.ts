@@ -484,7 +484,7 @@ export class CoachPlanningExecutionDispatcherService {
         'Como você percebe seu condicionamento hoje: baixo, moderado ou alto?',
       TARGET_DISTANCE: 'Qual distância você quer completar?',
       CURRENT_RUNNING_DISTANCE:
-        'Qual distância você consegue correr hoje com segurança?',
+        'Hoje você consegue correr quantos km sem parar? Se ainda não corre, responda 0.',
     });
     return (
       (field ? messages[field] : undefined) ??

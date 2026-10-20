@@ -471,6 +471,8 @@ export function compileWorkoutDraftV14(
               const current = context.training.currentRunningDistanceKm;
               if (
                 current.status !== 'CONFIRMED' ||
+                // Capacity 0 ("ainda não corro") admits no running bout.
+                current.value <= 0 ||
                 (activity.distanceKm !== null &&
                   activity.distanceKm > current.value) ||
                 (activity.distanceKm === null &&
