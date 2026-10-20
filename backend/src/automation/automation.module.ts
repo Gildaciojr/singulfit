@@ -48,6 +48,7 @@ import { CoachProactiveRealizerService } from './coach-proactive-realizer.servic
 import { CoachProactiveResponseService } from './coach-proactive-response.service';
 import { DietController } from '../diet/diet.controller';
 import { WorkoutAsyncCompletionService } from './workout-async-completion.service';
+import { WorkoutSessionLogService } from './workout-session-log.service';
 
 @Module({
   imports: [
@@ -71,6 +72,7 @@ import { WorkoutAsyncCompletionService } from './workout-async-completion.servic
   controllers: [AutomationController, CoachAdminController, DietController],
   providers: [
     CoachWeeklySnapshotService,
+    WorkoutSessionLogService,
     WorkoutAsyncCompletionService,
     AutomationService,
     CoachPlanningExecutionDispatcherService,

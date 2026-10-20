@@ -71,6 +71,7 @@ import {
   realReplayPrepared,
 } from './workout-real-replay-p01.fixtures';
 import { controlledWorkoutReplayRepair } from './workout-real-replay-p01-repair.fixtures';
+import { workoutDayEstimateColumns } from './persistence/prisma-workout-plan-v2.gateway';
 
 interface StoredJob {
   id: string;
@@ -722,8 +723,9 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
             id: 'persisted-plan',
             createdAt: record.generatedAt,
             updatedAt: record.generatedAt,
-            days: record.days.map((day) => ({
+            days: record.days.map(({ estimate, ...day }) => ({
               ...day,
+              ...workoutDayEstimateColumns(estimate),
               id: `day-${day.dayNumber}`,
               workoutPlanId: 'persisted-plan',
               exercises: day.exercises.map((exercise, index) => ({
@@ -2560,8 +2562,9 @@ describe('Workout AI-first V9: real engine, AIJob claim and usage', () => {
             id: 'persisted-plan',
             createdAt: record.generatedAt,
             updatedAt: record.generatedAt,
-            days: record.days.map((day) => ({
+            days: record.days.map(({ estimate, ...day }) => ({
               ...day,
+              ...workoutDayEstimateColumns(estimate),
               id: `day-${day.dayNumber}`,
               workoutPlanId: 'persisted-plan',
               exercises: day.exercises.map((exercise, index) => ({

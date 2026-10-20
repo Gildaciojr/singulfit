@@ -254,6 +254,168 @@ describe('Factual weekly rendering and Sunday cutoff', () => {
       expect(highlight(renderer.render(full))).not.toContain('treino');
     });
   });
+  describe('workouts from the session log', () => {
+    it('adds partial sessions without turning them into completed ones', () => {
+      const text = renderer.render({
+        ...full,
+        confirmedWorkoutReports: 2,
+        partialWorkoutReports: 1,
+      });
+      expect(text).toContain(
+        '2 treinos concluídos e 1 feito em parte que você me contou.',
+      );
+      const onlyPartial = renderer.render({
+        ...snapshot,
+        meals: 0,
+        incompleteMeals: 0,
+        hydration: [],
+        confirmedWorkoutReports: 0,
+        partialWorkoutReports: 2,
+        targets: [],
+      });
+      expect(onlyPartial).toContain(
+        '2 treinos feitos em parte que você me contou — cada pedaço conta!',
+      );
+      expect(onlyPartial).not.toContain('Semana sem registros');
+    });
+    it('shows the estimated workout energy only on Premium, as information', () => {
+      const input = {
+        ...full,
+        confirmedWorkoutReports: 3,
+        workoutKcal: { min: 540, max: 780, sessions: 2 },
+      };
+      const premium = renderer.render(input);
+      expect(premium).toContain(
+        'Gasto estimado: ~540–780 kcal (em 2 treinos com estimativa).',
+      );
+      expect(premium).not.toMatch(/compens|comer mais|liberad/iu);
+      expect(renderer.render(input, 'BASIC')).not.toContain('Gasto estimado');
+      expect(
+        renderer.render({
+          ...input,
+          workoutKcal: { min: 300, max: 300, sessions: 3 },
+        }),
+      ).toContain('Gasto estimado: ~300 kcal.');
+      expect(renderer.render({ ...input, workoutKcal: null })).not.toContain(
+        'Gasto estimado',
+      );
+    });
+  });
+
+  describe('build counts workouts', () => {
+    const cutoff = new Date('2026-10-25T23:00:00Z');
+    function builder(
+      logs: {
+        operationKey: string;
+        status: 'COMPLETED' | 'PARTIAL';
+        estimatedKcalMin: number | null;
+        estimatedKcalMax: number | null;
+      }[],
+      firstLogAt: Date | null,
+    ) {
+      const prisma = {
+        user: {
+          findUniqueOrThrow: jest.fn().mockResolvedValue({
+            name: 'Ana Lima',
+            preferences: { timezone: 'America/Sao_Paulo' },
+          }),
+        },
+        nutritionIntakeRecord: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+        coachMessage: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              idempotencyKey: 'old-report',
+              generatedAt: new Date('2026-10-20T12:00:00Z'),
+            },
+            {
+              idempotencyKey: 'mirrored-report',
+              generatedAt: new Date('2026-10-22T12:00:00Z'),
+            },
+          ]),
+        },
+        progressSnapshot: { findMany: jest.fn().mockResolvedValue([]) },
+        workoutSessionLog: {
+          findMany: jest.fn().mockResolvedValue(logs),
+          findFirst: jest
+            .fn()
+            .mockResolvedValue(firstLogAt ? { reportedAt: firstLogAt } : null),
+        },
+      };
+      const consumption = {
+        summarize: jest.fn().mockResolvedValue({
+          calories: 0,
+          protein: 0,
+          carbs: 0,
+          fat: 0,
+          mealCount: 0,
+          incompleteMealCount: 0,
+        }),
+      };
+      const plans = { getApplicableAt: jest.fn().mockResolvedValue(null) };
+      return {
+        prisma,
+        build: () =>
+          new CoachWeeklySnapshotService(
+            prisma as unknown as PrismaService,
+            consumption as unknown as NutritionConsumptionSummaryService,
+            plans as unknown as CurrentNutritionPlanReaderService,
+          ).build('user-id', cutoff),
+      };
+    }
+
+    it('counts logs plus only the conversation reports older than the first log', async () => {
+      const subject = builder(
+        [
+          {
+            operationKey: 'coach:mirrored-report',
+            status: 'COMPLETED',
+            estimatedKcalMin: 180,
+            estimatedKcalMax: 260,
+          },
+          {
+            operationKey: 'proactive:reminder-1',
+            status: 'COMPLETED',
+            estimatedKcalMin: null,
+            estimatedKcalMax: null,
+          },
+          {
+            operationKey: 'proactive:reminder-2',
+            status: 'PARTIAL',
+            estimatedKcalMin: null,
+            estimatedKcalMax: null,
+          },
+        ],
+        new Date('2026-10-21T12:00:00Z'),
+      );
+
+      await expect(subject.build()).resolves.toMatchObject({
+        confirmedWorkoutReports: 3, // mirrored + proactive + old legacy
+        partialWorkoutReports: 1,
+        workoutKcal: { min: 180, max: 260, sessions: 1 },
+      });
+      expect(subject.prisma.workoutSessionLog.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            userId: 'user-id',
+            occurredAt: { gte: new Date('2026-10-19T03:00:00Z'), lte: cutoff },
+            reportedAt: { lte: cutoff },
+            OR: [{ voidedAt: null }, { voidedAt: { gt: cutoff } }],
+          },
+        }),
+      );
+    });
+
+    it('keeps the previous CoachMessage count while the user has no log yet', async () => {
+      await expect(builder([], null).build()).resolves.toMatchObject({
+        confirmedWorkoutReports: 2,
+        partialWorkoutReports: 0,
+        workoutKcal: null,
+      });
+    });
+  });
   const clock = new CoachProactiveSchedulePolicy();
   it('sends after local Sunday 20h and catches up on Monday without changing the weekly cutoff', () => {
     const preferences = {

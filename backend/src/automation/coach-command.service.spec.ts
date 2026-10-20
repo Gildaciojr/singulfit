@@ -1103,6 +1103,80 @@ describe('CoachCommandService', () => {
     ).toContain(acknowledgement);
     expect(continuations.claim).toHaveBeenCalledTimes(1);
   });
+  describe('workout session log', () => {
+    function workoutReply(evidence: Record<string, string>, claimed = true) {
+      const continuations = {
+        enabled: () => true,
+        publicText: (text: string) => text,
+        source: jest.fn().mockResolvedValue({
+          id: 'message-id',
+          conversationId: 'conversation-id',
+          content: 'treinei sim',
+          timestamp: new Date('2026-06-10T22:00:00Z'),
+        }),
+        resolve: jest.fn().mockResolvedValue({
+          content: 'Boa! Treino registrado. 💪',
+          domain: 'WORKOUT',
+          next: null,
+          pending: { scheduledMessageId: 'workout-reminder' },
+          outcome: 'COMPLETED',
+          evidence,
+        }),
+        claim: jest.fn().mockResolvedValue(claimed),
+      };
+      const s = createSubject({
+        content: 'treinei sim',
+        continuations:
+          continuations as unknown as ConversationContinuationService,
+      });
+      const sessions = {
+        record: jest.fn().mockResolvedValue({ id: 'log-id', created: true }),
+      };
+      Object.defineProperty(s.service, 'workoutSessions', { value: sessions });
+      return { s, sessions };
+    }
+
+    it('records a confirmed workout reply with the coach message key', async () => {
+      const { s, sessions } = workoutReply({ consumption: 'CONFIRMED' });
+
+      await s.service.processCanonicalContinuation({
+        userId: 'user-id',
+        messageId: 'message-id',
+      });
+
+      const coach = s.transaction.coachMessage.create.mock.calls[0][0].data;
+      expect(sessions.record).toHaveBeenCalledTimes(1);
+      expect(sessions.record.mock.calls[0][1]).toEqual({
+        userId: 'user-id',
+        status: 'COMPLETED',
+        source: 'CONVERSATION_REPORT',
+        occurredAt: new Date('2026-06-10T22:00:00Z'),
+        reportedAt: new Date('2026-06-10T22:00:00Z'),
+        operationKey: `coach:${coach.idempotencyKey}`,
+        sourceMessageId: 'message-id',
+        scheduledMessageId: 'workout-reminder',
+      });
+      // The weekly report counts this same evidence.
+      expect(coach.context).toMatchObject({
+        canonicalIntent: 'WORKOUT',
+        continuationEvidence: { consumption: 'CONFIRMED' },
+      });
+    });
+
+    it.each([
+      ['an unconfirmed reply', { consumption: 'NOT_YET' }, true],
+      ['a reply that lost the claim', { consumption: 'CONFIRMED' }, false],
+    ] as const)('does not log %s', async (_name, evidence, claimed) => {
+      const { s, sessions } = workoutReply(evidence, claimed);
+
+      await s.service.processCanonicalContinuation({
+        userId: 'user-id',
+        messageId: 'message-id',
+      });
+
+      expect(sessions.record).not.toHaveBeenCalled();
+    });
+  });
   it.each([
     'Qual minha próxima refeição?',
     'Não mandei sobre treino. Perguntei QUAL A MINHA PRÓXIMA REFEIÇÃO DE HOJE',

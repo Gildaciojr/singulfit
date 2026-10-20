@@ -7,6 +7,7 @@ import type {
   WorkoutWeekday,
 } from '@prisma/client';
 import type { WORKOUT_PLAN_INCLUDE } from '../../workout.service';
+import type { WorkoutKcalEstimate } from '../workout-kcal-estimator';
 
 export const WORKOUT_PLAN_V2_REPOSITORY = Symbol('WORKOUT_PLAN_V2_REPOSITORY');
 
@@ -38,6 +39,8 @@ export interface CreateWorkoutPlanV2Record {
     readonly dayNumber: number;
     readonly weekday: WorkoutWeekday | null;
     readonly title: string;
+    /** Informative planned-session estimate; absent when it cannot be computed. */
+    readonly estimate?: WorkoutKcalEstimate | null;
     readonly exercises: readonly {
       readonly exerciseName: string;
       readonly sets: number;
@@ -81,4 +84,9 @@ export interface WorkoutPlanV2Repository {
     transaction: Prisma.TransactionClient,
     input: CreateWorkoutPlanV2Record,
   ): Promise<PersistedWorkoutPlanRecord>;
+  /** Latest recorded weight, else the profile weight; null when unknown. */
+  findBodyWeightKg?(
+    transaction: Prisma.TransactionClient,
+    input: { readonly userId: string; readonly profileId: string },
+  ): Promise<number | null>;
 }

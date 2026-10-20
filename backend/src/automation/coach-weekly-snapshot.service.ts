@@ -56,6 +56,10 @@ export interface CoachWeeklySnapshot {
     goalMl?: number | null;
   }[];
   readonly confirmedWorkoutReports: number;
+  /** Workout log PARTIAL sessions; absent on older snapshots. */
+  readonly partialWorkoutReports?: number;
+  /** Sum of planned-session estimates of completed logs that carry one. */
+  readonly workoutKcal?: { min: number; max: number; sessions: number } | null;
   readonly weights: readonly { at: string; kg: number }[];
   readonly previous?: {
     meals: number;
@@ -88,46 +92,77 @@ export class CoachWeeklySnapshotService {
     });
     const timezone = this.clock.timezone(user.preferences?.timezone);
     const range = this.clock.localWeekRange(cutoff, timezone);
-    const [nutrition, water, workouts, weights] = await Promise.all([
-      this.consumption.summarize({
-        userId,
-        period: 'THIS_WEEK',
-        referenceDate: cutoff,
-        timezone,
-        confirmedOnly: true,
-      }),
-      this.prisma.nutritionIntakeRecord.findMany({
-        where: {
+    const [nutrition, water, workouts, weights, sessionLogs, firstLog] =
+      await Promise.all([
+        this.consumption.summarize({
           userId,
-          kind: { in: ['WATER_ADD', 'WATER_TOTAL'] },
-          OR: [{ voidedAt: null }, { voidedAt: { gt: cutoff } }],
-          reportedAt: { lte: cutoff },
-          occurredAt: { gte: range.start, lte: cutoff },
-        },
-        orderBy: [{ reportedAt: 'asc' }, { sourceMessageId: 'asc' }],
-      }),
-      this.prisma.coachMessage.findMany({
-        where: {
-          userId,
-          generatedAt: { gte: range.start, lte: cutoff },
-          AND: [
-            { context: { path: ['canonicalIntent'], equals: 'WORKOUT' } },
-            {
-              context: {
-                path: ['continuationEvidence', 'consumption'],
-                equals: 'CONFIRMED',
+          period: 'THIS_WEEK',
+          referenceDate: cutoff,
+          timezone,
+          confirmedOnly: true,
+        }),
+        this.prisma.nutritionIntakeRecord.findMany({
+          where: {
+            userId,
+            kind: { in: ['WATER_ADD', 'WATER_TOTAL'] },
+            OR: [{ voidedAt: null }, { voidedAt: { gt: cutoff } }],
+            reportedAt: { lte: cutoff },
+            occurredAt: { gte: range.start, lte: cutoff },
+          },
+          orderBy: [{ reportedAt: 'asc' }, { sourceMessageId: 'asc' }],
+        }),
+        this.prisma.coachMessage.findMany({
+          where: {
+            userId,
+            generatedAt: { gte: range.start, lte: cutoff },
+            AND: [
+              { context: { path: ['canonicalIntent'], equals: 'WORKOUT' } },
+              {
+                context: {
+                  path: ['continuationEvidence', 'consumption'],
+                  equals: 'CONFIRMED',
+                },
               },
-            },
-          ],
-        },
-        select: { idempotencyKey: true },
-      }),
-      this.prisma.progressSnapshot.findMany({
-        where: { userId, createdAt: { gte: range.start, lte: cutoff } },
-        orderBy: { createdAt: 'asc' },
-        select: { createdAt: true, weightKg: true },
-      }),
-    ]);
+            ],
+          },
+          select: { idempotencyKey: true, generatedAt: true },
+        }),
+        this.prisma.progressSnapshot.findMany({
+          where: { userId, createdAt: { gte: range.start, lte: cutoff } },
+          orderBy: { createdAt: 'asc' },
+          select: { createdAt: true, weightKg: true },
+        }),
+        this.prisma.workoutSessionLog.findMany({
+          where: {
+            userId,
+            occurredAt: { gte: range.start, lte: cutoff },
+            reportedAt: { lte: cutoff },
+            OR: [{ voidedAt: null }, { voidedAt: { gt: cutoff } }],
+          },
+          select: {
+            operationKey: true,
+            status: true,
+            estimatedKcalMin: true,
+            estimatedKcalMax: true,
+          },
+        }),
+        this.prisma.workoutSessionLog.findFirst({
+          where: { userId },
+          orderBy: { reportedAt: 'asc' },
+          select: { reportedAt: true },
+        }),
+      ]);
+    // Transition: conversation reports older than the user's first log exist only
+    // as CoachMessages. Newer ones are always mirrored (or deduplicated) in the log.
+    const legacyWorkouts = workouts.filter(
+      (record) => !firstLog || record.generatedAt < firstLog.reportedAt,
+    );
+    const completedLogs = sessionLogs.filter(
+      (log) => log.status === 'COMPLETED',
+    );
+    const estimated = completedLogs.filter(
+      (log) => log.estimatedKcalMin !== null && log.estimatedKcalMax !== null,
+    );
     const groups = new Map<string, typeof water>();
     for (const record of water) {
       const date = new Intl.DateTimeFormat('en-CA', {
@@ -229,9 +264,18 @@ export class CoachWeeklySnapshotService {
       carbs: nutrition.carbs,
       fat: nutrition.fat,
       hydration,
-      confirmedWorkoutReports: new Set(
-        workouts.map((record) => record.idempotencyKey),
-      ).size,
+      confirmedWorkoutReports: new Set([
+        ...completedLogs.map((log) => log.operationKey),
+        ...legacyWorkouts.map((record) => `coach:${record.idempotencyKey}`),
+      ]).size,
+      partialWorkoutReports: sessionLogs.length - completedLogs.length,
+      workoutKcal: estimated.length
+        ? {
+            min: estimated.reduce((sum, log) => sum + log.estimatedKcalMin!, 0),
+            max: estimated.reduce((sum, log) => sum + log.estimatedKcalMax!, 0),
+            sessions: estimated.length,
+          }
+        : null,
       weights: weights
         .filter(
           (record) =>
@@ -347,13 +391,23 @@ export class CoachWeeklySnapshotService {
         );
       }
     }
+    const partial = snapshot.partialWorkoutReports ?? 0;
+    const partialText = plural(partial, 'feito em parte', 'feitos em parte');
     lines.push(
       '',
       '*💪 Treinos*',
       snapshot.confirmedWorkoutReports
-        ? `${plural(snapshot.confirmedWorkoutReports, 'treino concluído', 'treinos concluídos')} que você me contou. Mandou bem!`
-        : 'Nenhum treino concluído me foi contado. Treinou? Me avisa que eu registro!',
+        ? `${plural(snapshot.confirmedWorkoutReports, 'treino concluído', 'treinos concluídos')}${partial ? ` e ${partialText}` : ''} que você me contou. Mandou bem!`
+        : partial
+          ? `${plural(partial, 'treino feito em parte', 'treinos feitos em parte')} que você me contou — cada pedaço conta!`
+          : 'Nenhum treino concluído me foi contado. Treinou? Me avisa que eu registro!',
     );
+    if (premium && snapshot.workoutKcal) {
+      const kcal = snapshot.workoutKcal;
+      lines.push(
+        `Gasto estimado: ~${kcal.min === kcal.max ? format(kcal.min) : `${format(kcal.min)}–${format(kcal.max)}`} kcal${kcal.sessions === snapshot.confirmedWorkoutReports ? '' : ` (em ${plural(kcal.sessions, 'treino', 'treinos')} com estimativa)`}.`,
+      );
+    }
     if (premium && snapshot.weights.length) {
       const shown =
         snapshot.weights.length > 1
@@ -374,7 +428,10 @@ export class CoachWeeklySnapshotService {
         `${plural(snapshot.previous.meals, 'refeição registrada', 'refeições registradas')} antes, ${format(snapshot.meals)} agora.${snapshot.meals > snapshot.previous.meals ? ' Mais registros, acompanhamento mais certeiro 👏' : ''}`,
       );
     const empty =
-      !snapshot.meals && !waterDays.length && !snapshot.confirmedWorkoutReports;
+      !snapshot.meals &&
+      !waterDays.length &&
+      !snapshot.confirmedWorkoutReports &&
+      !partial;
     // Highlight the strongest fact not already shown above; workouts only as a fallback.
     const day = (value: string) => new Date(`${value}T12:00:00Z`);
     const waterDates = waterDays

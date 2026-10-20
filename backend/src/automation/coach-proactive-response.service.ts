@@ -21,6 +21,7 @@ import {
 } from '../nutrition/nutrition-intake-evidence.policy';
 import { AUTOMATION_RULE_CODES } from './automation.constants';
 import { CoachProactiveSchedulePolicy } from './coach-proactive-schedule.policy';
+import { WorkoutSessionLogService } from './workout-session-log.service';
 import {
   COACH_PROACTIVE_INTENTS,
   COACH_PROACTIVE_SOURCE,
@@ -66,6 +67,8 @@ export class CoachProactiveResponseService {
     private readonly prisma: PrismaService,
     private readonly eventBus: EventBusService,
     @Optional() private readonly intakeLedger?: NutritionIntakeLedgerService,
+    @Optional()
+    private readonly workoutSessions?: WorkoutSessionLogService,
   ) {}
 
   async capture(input: {
@@ -346,6 +349,22 @@ export class CoachProactiveResponseService {
           respondedAt: input.message.timestamp,
         },
       });
+      if (
+        input.intent === 'WORKOUT_CHECK' &&
+        (input.outcome === CoachProactiveWorkoutOutcome.COMPLETED ||
+          input.outcome === CoachProactiveWorkoutOutcome.PARTIAL) &&
+        this.workoutSessions
+      )
+        await this.workoutSessions.record(transaction, {
+          userId: input.userId,
+          status: input.outcome,
+          source: 'PROACTIVE_REPLY',
+          occurredAt: input.message.timestamp,
+          reportedAt: input.message.timestamp,
+          operationKey: `proactive:${input.interventionId}`,
+          sourceMessageId: input.message.id,
+          scheduledMessageId: input.interventionId,
+        });
       const intake = await this.recordHydrationIntake(transaction, input);
       const intakeContext = intake ? { hydrationIntake: { ...intake } } : {};
       await transaction.conversationMemory.upsert({

@@ -13,6 +13,10 @@ import {
   type WorkoutPlanV2Repository,
 } from './workout-plan-v2.repository';
 import { WorkoutPlanV2PersistenceValidator } from './workout-plan-v2-persistence.validator';
+import {
+  estimateWorkoutSessionKcal,
+  type WorkoutKcalEstimate,
+} from '../workout-kcal-estimator';
 
 const AUDIT_ACTION = 'WORKOUT_PLAN_V2_PERSISTED';
 const AUDIT_ENTITY = 'WORKOUT_PLAN';
@@ -83,6 +87,7 @@ export class WorkoutPlanV2PersistenceService {
           );
       }
       await this.repository.archiveActive(transaction, input.ownership.userId);
+      const estimates = await this.sessionEstimates(transaction, input);
       const persisted = await this.repository.create(transaction, {
         userId: input.ownership.userId,
         profileId: input.ownership.profileId,
@@ -91,7 +96,10 @@ export class WorkoutPlanV2PersistenceService {
         objective,
         status: WorkoutStatus.ACTIVE,
         generatedAt: validated.projection.generatedAt,
-        days: validated.projection.days,
+        days: validated.projection.days.map((day) => ({
+          ...day,
+          estimate: estimates.get(day.dayNumber) ?? null,
+        })),
       });
 
       await this.auditService.recordInTransaction(transaction, {
@@ -125,6 +133,30 @@ export class WorkoutPlanV2PersistenceService {
 
       return this.result('CREATED', persisted, input);
     });
+  }
+
+  /** Informative only: a failed estimate never blocks the plan. */
+  private async sessionEstimates(
+    transaction: Parameters<WorkoutPlanV2Repository['archiveActive']>[0],
+    input: PersistWorkoutPlanV2Input,
+  ): Promise<Map<number, WorkoutKcalEstimate | null>> {
+    const estimates = new Map<number, WorkoutKcalEstimate | null>();
+    if (!this.repository.findBodyWeightKg) return estimates;
+    const bodyWeightKg = await this.repository.findBodyWeightKg(transaction, {
+      userId: input.ownership.userId,
+      profileId: input.ownership.profileId,
+    });
+    for (const session of input.generation.output.sessions) {
+      try {
+        estimates.set(
+          session.sequence,
+          estimateWorkoutSessionKcal(session, bodyWeightKg),
+        );
+      } catch {
+        estimates.set(session.sequence, null);
+      }
+    }
+    return estimates;
   }
 
   private result(

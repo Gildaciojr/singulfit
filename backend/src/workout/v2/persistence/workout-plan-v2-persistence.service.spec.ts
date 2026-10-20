@@ -9,6 +9,7 @@ import type {
 import type { PersistWorkoutPlanV2Input } from './workout-plan-v2-persistence.contract';
 import { WorkoutPlanV2PersistenceService } from './workout-plan-v2-persistence.service';
 import { WorkoutPlanV2PersistenceValidator } from './workout-plan-v2-persistence.validator';
+import { workoutDayEstimateColumns } from './prisma-workout-plan-v2.gateway';
 import type {
   PersistedWorkoutPlanRecord,
   WorkoutPlanV2Repository,
@@ -178,7 +179,9 @@ function persisted(): PersistedWorkoutPlanRecord {
         id: 'day-id',
         workoutPlanId: 'plan-id',
         dayNumber: 1,
+        weekday: null,
         title: 'Sessão 1',
+        ...workoutDayEstimateColumns(null),
         exercises: [
           {
             id: 'exercise-id',
@@ -217,6 +220,7 @@ function input(
 function setup(options?: {
   readonly status?: AIJobStatus;
   readonly existing?: PersistedWorkoutPlanRecord | null;
+  readonly bodyWeightKg?: number | null;
 }) {
   const order: string[] = [];
   const repository = {
@@ -243,6 +247,11 @@ function setup(options?: {
       order.push('persist');
       return Promise.resolve(persisted());
     }),
+    ...(options?.bodyWeightKg !== undefined
+      ? {
+          findBodyWeightKg: jest.fn().mockResolvedValue(options.bodyWeightKg),
+        }
+      : {}),
   } as unknown as jest.Mocked<WorkoutPlanV2Repository>;
   const audit = {
     recordInTransaction: jest.fn().mockImplementation(() => {
@@ -266,6 +275,46 @@ function setup(options?: {
 }
 
 describe('WorkoutPlanV2PersistenceService', () => {
+  describe('planned-session kcal estimate', () => {
+    const createdDays = (test: ReturnType<typeof setup>) =>
+      test.repository.create.mock.calls[0][1].days;
+
+    it('stores an estimate per session from the owned body weight', async () => {
+      const test = setup({ bodyWeightKg: 70 });
+      await test.service.persist(input());
+
+      expect(test.repository.findBodyWeightKg).toHaveBeenCalledWith(
+        transaction,
+        { userId: 'user-id', profileId: 'profile-id' },
+      );
+      const days = createdDays(test);
+      expect(days.length).toBeGreaterThan(0);
+      for (const day of days) {
+        expect(day.estimate).toMatchObject({
+          bodyWeightKg: 70,
+          version: 'workout-kcal:v1',
+        });
+        expect(day.estimate!.kcalMax).toBeGreaterThanOrEqual(
+          day.estimate!.kcalMin,
+        );
+      }
+    });
+
+    it.each([
+      ['unknown body weight', { bodyWeightKg: null }],
+      ['a repository without weight lookup', {}],
+    ] as const)(
+      'still persists the plan without an estimate for %s',
+      async (_name, options) => {
+        const test = setup(options);
+        await expect(test.service.persist(input())).resolves.toMatchObject({
+          persistence: 'CREATED',
+        });
+        for (const day of createdDays(test)) expect(day.estimate).toBeNull();
+      },
+    );
+  });
+
   it('matches canonical exercise identities across UUID order without accepting changed or missing prescriptions', () => {
     const generation = pendingGeneration();
     const output = {

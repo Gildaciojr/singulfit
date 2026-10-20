@@ -67,6 +67,7 @@ export interface ProcessCoachCommandResult {
   reason?: string;
 }
 
+import { WorkoutSessionLogService } from './workout-session-log.service';
 @Injectable()
 export class CoachCommandService {
   constructor(
@@ -91,6 +92,8 @@ export class CoachCommandService {
     @Optional()
     private readonly continuations?: ConversationContinuationService,
     @Optional() private readonly intakeLedger?: NutritionIntakeLedgerService,
+    @Optional()
+    private readonly workoutSessions?: WorkoutSessionLogService,
   ) {}
 
   async deliverWorkoutCompletion(input: {
@@ -363,6 +366,23 @@ export class CoachCommandService {
             message.id,
             reply.evidence.intake,
           );
+        // Same evidence the weekly report counts: a claimed WORKOUT reply confirmed as done.
+        if (
+          claimed &&
+          reply.domain === 'WORKOUT' &&
+          reply.evidence.consumption === 'CONFIRMED' &&
+          this.workoutSessions
+        )
+          await this.workoutSessions.record(transaction, {
+            userId: input.userId,
+            status: 'COMPLETED',
+            source: 'CONVERSATION_REPORT',
+            occurredAt: message.timestamp,
+            reportedAt: message.timestamp,
+            operationKey: `coach:${idempotencyKey}`,
+            sourceMessageId: message.id,
+            scheduledMessageId: reply.pending?.scheduledMessageId ?? null,
+          });
         const persisted = await transaction.coachMessage.create({
           data: {
             userId: input.userId,

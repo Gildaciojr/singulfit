@@ -6,6 +6,7 @@ import type { EventBusService } from '../event-bus/event-bus.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import { CoachProactiveResponseService } from './coach-proactive-response.service';
 
+import type { WorkoutSessionLogService } from './workout-session-log.service';
 describe('CoachProactiveResponseService', () => {
   it.each(['bom dia', 'oi', 'beleza', 'tudo certo', 'foi ótimo', 'estou bem'])(
     'does not conclude a workout from evidence-free reply %s',
@@ -902,5 +903,77 @@ describe('CoachProactiveResponseService', () => {
         }),
       }),
     );
+  });
+
+  describe('workout session log', () => {
+    function withLog(subject: ReturnType<typeof createSubject>) {
+      const sessions = {
+        record: jest.fn().mockResolvedValue({ id: 'log-id', created: true }),
+      };
+      const service = new CoachProactiveResponseService(
+        subject.prisma as unknown as PrismaService,
+        subject.eventBus as unknown as EventBusService,
+        undefined,
+        sessions as unknown as WorkoutSessionLogService,
+      );
+      return { service, sessions };
+    }
+
+    it('records a completed workout reminder reply in the same transaction', async () => {
+      const subject = createSubject({ content: 'já fiz' });
+      const { service, sessions } = withLog(subject);
+
+      await expect(
+        service.capture({
+          userId: 'ordinary-user-id',
+          messageId: subject.message.id,
+        }),
+      ).resolves.toMatchObject({ handled: true, outcome: 'COMPLETED' });
+
+      expect(sessions.record).toHaveBeenCalledWith(subject.transaction, {
+        userId: 'ordinary-user-id',
+        status: 'COMPLETED',
+        source: 'PROACTIVE_REPLY',
+        occurredAt: subject.message.timestamp,
+        reportedAt: subject.message.timestamp,
+        operationKey: `proactive:${subject.intervention.id}`,
+        sourceMessageId: subject.message.id,
+        scheduledMessageId: subject.intervention.id,
+      });
+    });
+
+    it.each([
+      ['WORKOUT_CHECK', 'não deu'],
+      ['WORKOUT_CHECK', 'faço mais tarde'],
+      ['LUNCH_CHECK', 'já comi'],
+    ] as const)(
+      'does not log %s / %s as a workout',
+      async (intent, content) => {
+        const subject = createSubject({ intent, content });
+        const { service, sessions } = withLog(subject);
+
+        await service.capture({
+          userId: 'ordinary-user-id',
+          messageId: subject.message.id,
+        });
+
+        expect(sessions.record).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not log a replayed reply again', async () => {
+      const subject = createSubject({
+        content: 'já fiz',
+        consumedByCurrent: true,
+      });
+      const { service, sessions } = withLog(subject);
+
+      await service.capture({
+        userId: 'ordinary-user-id',
+        messageId: subject.message.id,
+      });
+
+      expect(sessions.record).not.toHaveBeenCalled();
+    });
   });
 });
