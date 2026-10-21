@@ -30,6 +30,7 @@ import {
 import {
   compileWorkoutWeeklyProgram,
   isWeeklyVolumeReduction,
+  WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
   WEEKLY_VOLUME_REPAIR_GUIDANCE,
   weeklyProgramRepairAllowed,
 } from './workout-weekly-program.compiler';
@@ -703,6 +704,12 @@ export class WorkoutPlanningEngineV2Service {
                         i.reason === 'CIRCUIT_DOSE_IS_PER_ROUND',
                     )
                       ? ` ${WEEKLY_VOLUME_REPAIR_GUIDANCE}`
+                      : '') +
+                    (definition.version >= 15 &&
+                    error.validation.issues.some(
+                      (i) => i.reason === 'PROGRESSION_PUBLIC_TEXT_INVALID',
+                    )
+                      ? ` ${WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE}`
                       : ''),
                 },
               });

@@ -299,6 +299,29 @@ function objectProperties(schema: Schema): Record<string, Schema> {
  * Same activity array; RESISTANCE.sets explains the V14 compiler rule
  * CIRCUIT_DOSE_IS_PER_ROUND. Description only: admission is unchanged.
  */
+/**
+ * Battery 21/10: crossfit failed PROGRESSION_PUBLIC_TEXT_INVALID because the
+ * free-text condition broke projectWorkoutProgression (colon, slash, "≤",
+ * > 240 chars). The compiler-authored action always projects. Describe the
+ * same rule and bound the length; the projection still decides admission.
+ */
+export const PROGRESSION_CONDITION_DESCRIPTION =
+  'Uma frase curta: de 3 palavras a 240 caracteres, só letras, números, espaços e , . % ( ) -. Sem dois-pontos, ponto e vírgula, barra, aspas ou símbolos como ≤ ≥ + ×. Não cite equipamento, carga, pace nem frequência cardíaca; nunca mande ignorar dor. Ex.: Após duas sessões completas sem dor e com boa técnica.';
+function describeProgressionCondition(array: Schema): Schema {
+  const items = array.items as Schema;
+  const properties = objectProperties(items);
+  return {
+    ...array,
+    items: obj({
+      ...properties,
+      condition: {
+        ...properties.condition,
+        maxLength: 240,
+        description: PROGRESSION_CONDITION_DESCRIPTION,
+      },
+    }),
+  };
+}
 function describeDosePerRound(array: Schema): Schema {
   const items = array.items as Schema;
   return {
@@ -332,7 +355,8 @@ function publicIdentityVariants(properties: Record<string, Schema>): Schema[] {
     (branch) => branch.type !== 'null',
   );
   if (!identity) return [obj(properties)];
-  if (kind !== 'TIMED') return [obj({ ...properties, publicIdentity: identity })];
+  if (kind !== 'TIMED')
+    return [obj({ ...properties, publicIdentity: identity })];
   const patterns = properties.movementPattern.enum as string[];
   return [
     obj({ ...properties, movementPattern: enumeration(['LOCOMOTION']) }),
@@ -415,7 +439,10 @@ export function workoutWeeklyProgramSchema(
                 items: properties.progression.items as Schema,
                 maxItems: 0,
               }
-            : { ...properties.progression, maxItems: 1 };
+            : describeProgressionCondition({
+                ...properties.progression,
+                maxItems: 1,
+              });
         if (properties.seconds)
           properties.seconds = integer(phase === 'main' ? 15 : 30, 14400);
         if (properties.mode)

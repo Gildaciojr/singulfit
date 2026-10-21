@@ -539,5 +539,11 @@ export function isWeeklyVolumeReduction(
     i.reason === 'CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE'
   );
 }
+/** PROGRESSION_PUBLIC_TEXT_INVALID path s_N_b_M_a_K.progression[i] maps to
+ * slots.session_N.<phase>.activities[K-1].progression[i] (b_M counts the
+ * present phases in warmup, main, cooldown order). Only the condition is
+ * model text; the action is authored by the compiler. */
+export const WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE =
+  'Progression text: a path s_N_b_M_a_K.progression[i] is slot session_N, block M in warmup/main/cooldown order among the present phases, activity K (1-based). Rewrite only that progression condition as one plain sentence of 3+ words and at most 240 characters using only letters, digits, spaces and , . % ( ) -; no colon, semicolon, slash, quotes or symbols such as ≤ ≥ + ×; do not name equipment, load, pace or heart rate; never tell the user to ignore pain. If no such condition fits, return an empty progression for that activity. Never raise change, volume or intensity.';
 export const WEEKLY_VOLUME_REPAIR_GUIDANCE =
   'Volume/budget: in ROUNDS, FOR_TIME and INTERVAL blocks, sets count per round (total sets = sets x rounds). Fix it with sets 1 per activity and 2-3 rounds; never collapse to a single round unless two rounds cannot fit the budget. A circuit reported as CIRCUIT_SINGLE_ROUND_UNDERFILLED is too light: use 2-3 rounds that still fit its budgetSeconds. The main block must still use most of its budgetSeconds (execution and rest included) without exceeding it, and total strength sets must stay within the reported limit. Never add equipment or intensity. Laterality must match the instruction text (alternating => ALTERNATING, each side => PER_SIDE).';

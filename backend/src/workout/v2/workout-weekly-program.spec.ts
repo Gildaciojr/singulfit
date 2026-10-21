@@ -8,6 +8,7 @@ import {
   withWeeklyDurationProposal,
   workoutWeeklyProgramSchema,
   resolveWeeklyProgramSchema,
+  PROGRESSION_CONDITION_DESCRIPTION,
   type WorkoutWeeklyProgram,
 } from './workout-weekly-program.contract';
 import { weeklyProgramFixture } from './workout-weekly-program.fixtures';
@@ -1108,6 +1109,105 @@ describe('Backend-owned weekly slots V15, no provider', () => {
         ),
       }));
       expect(() => compile(hard, 'GYM_BEGINNER')).toThrow();
+    });
+  });
+  // Battery 21/10 (635a094): crossfit failed only PROGRESSION_PUBLIC_TEXT_INVALID
+  // at s_1_b_2_a_1.progression[0], before and after the repair. The action is
+  // compiler-authored and always projects; the model condition did not.
+  describe('progression condition public text', () => {
+    const f = weeklyProgramFixture('CROSSFIT');
+    const slot = f.program.slots.session_1;
+    const withCondition = (condition: string): WorkoutWeeklyProgram => ({
+      ...f.program,
+      slots: {
+        ...f.program.slots,
+        session_1: {
+          ...slot,
+          main: {
+            ...slot.main,
+            activities: slot.main.activities.map((a, i) =>
+              i === 0
+                ? {
+                    ...a,
+                    progression: [
+                      {
+                        state: 'MAINTAIN' as const,
+                        metric: 'REPETITIONS' as const,
+                        change: 0,
+                        condition,
+                      },
+                    ],
+                  }
+                : a,
+            ),
+          },
+        },
+      },
+    });
+    const issues = (program: WorkoutWeeklyProgram) => {
+      try {
+        compile(program, 'CROSSFIT');
+        return [];
+      } catch (error: unknown) {
+        if (!(error instanceof WorkoutDraftCompilationError)) throw error;
+        return error.validation.issues;
+      }
+    };
+    it.each([
+      'Se completar as rodadas com RPE ≤ 6 e sem dor',
+      'Se completar 3/3 rodadas sem dor',
+      'Se completar as rodadas com técnica estável: aumente.',
+      'Se completar as rodadas sem dor; mantenha a técnica',
+    ])('reports the failing condition %p at the battery path', (condition) => {
+      expect(issues(withCondition(condition))).toContainEqual(
+        expect.objectContaining({
+          path: 's_1_b_2_a_1.progression[0]',
+          reason: 'PROGRESSION_PUBLIC_TEXT_INVALID',
+        }),
+      );
+    });
+    it('admits a condition written as the schema describes', () => {
+      expect(
+        issues(
+          withCondition(
+            'Após duas sessões completas sem dor e com boa técnica.',
+          ),
+        ),
+      ).toEqual([]);
+    });
+    it('still rejects unauthorized equipment named in the condition', () => {
+      expect(f.strategy.authorizedEquipment).not.toContain('BARBELL');
+      expect(
+        issues(withCondition('Se o agachamento com barra ficar fácil')),
+      ).toContainEqual(
+        expect.objectContaining({ reason: 'PROGRESSION_PUBLIC_TEXT_INVALID' }),
+      );
+    });
+    it('describes and bounds the main progression condition in the V15 schema', () => {
+      const schema = workoutWeeklyProgramSchema(
+        f.blueprint,
+        f.context,
+        f.strategy,
+      );
+      const defs = schema.schema.$defs as Record<string, unknown>;
+      expect(JSON.stringify(defs.main)).toContain(
+        JSON.stringify(PROGRESSION_CONDITION_DESCRIPTION),
+      );
+      expect(JSON.stringify(defs.main)).toContain('"maxLength":240');
+      // Warm-up admits no progression: nothing to describe.
+      expect(JSON.stringify(defs.warmup)).not.toContain(
+        PROGRESSION_CONDITION_DESCRIPTION,
+      );
+      const resolved = resolveWeeklyProgramSchema(schema);
+      expect(
+        draftSchemaIssue(withCondition('Após duas sessões sem dor.'), resolved),
+      ).toBeNull();
+      expect(
+        draftSchemaIssue(
+          withCondition(`Após ${'duas sessões sem dor '.repeat(12)}`),
+          resolved,
+        ),
+      ).not.toBeNull();
     });
   });
 });

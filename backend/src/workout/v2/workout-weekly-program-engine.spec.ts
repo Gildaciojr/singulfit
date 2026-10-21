@@ -1,3 +1,4 @@
+import { WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE } from './workout-weekly-program.compiler';
 import { weeklyProgramFixture } from './workout-weekly-program.fixtures';
 import { AIJobStatus, AIJobType, FitnessGoal } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -125,10 +126,12 @@ async function subject(
   const failJob = jest.fn().mockResolvedValue(undefined);
   const findWorkoutOperation = jest.fn().mockResolvedValue(null);
   const createStandaloneJob = jest.fn().mockResolvedValue(job);
+  const repairs: string[] = [];
   const runTextJob = jest.fn(
     (_id: string, options: Parameters<AIService['runTextJob']>[1]) => {
       const initial = response(outputs[0]);
       const repair = options?.repairInput?.(initial);
+      if (repair) repairs.push(repair);
       const final = repair ? response(outputs[1] ?? outputs[0]) : initial;
       return Promise.resolve({
         ...final,
@@ -191,6 +194,7 @@ async function subject(
     findWorkoutOperation,
     createStandaloneJob,
     activation,
+    repairs,
     creates: () => creates,
   };
 }
@@ -717,5 +721,50 @@ describe('V15 weekly slots engine admission, bounded repair and historical routi
       repairAttempted: true,
       providerCalls: 2,
     });
+  });
+  // Battery 21/10 (635a094): the crossfit repair saw only the opaque reason
+  // PROGRESSION_PUBLIC_TEXT_INVALID and repeated the same condition.
+  it('tells the repair how to rewrite an invalid progression condition', async () => {
+    const valid = weeklyProgramFixture('HOME').program,
+      slot = valid.slots.session_1;
+    const invalid = {
+      ...valid,
+      slots: {
+        ...valid.slots,
+        session_1: {
+          ...slot,
+          main: {
+            ...slot.main,
+            activities: slot.main.activities.map((a, i) =>
+              i === 0
+                ? {
+                    ...a,
+                    progression: [
+                      {
+                        state: 'MAINTAIN' as const,
+                        metric: 'REPETITIONS' as const,
+                        change: 0,
+                        condition: 'Se completar 3/3 séries com RPE ≤ 6',
+                      },
+                    ],
+                  }
+                : a,
+            ),
+          },
+        },
+      },
+    };
+    const s = await subject([JSON.stringify(invalid), JSON.stringify(valid)]);
+    const output = await s.engine.generateCandidate(s.input);
+    expect(output.output.validation.status).not.toBe('INVALID');
+    expect(s.repairs).toHaveLength(1);
+    expect(s.repairs[0]).toContain('PROGRESSION_PUBLIC_TEXT_INVALID');
+    expect(s.repairs[0]).toContain(WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE);
+    // Unrelated repairs keep their previous instruction.
+    const parser = await subject(['{', JSON.stringify(valid)]);
+    await parser.engine.generateCandidate(parser.input);
+    expect(parser.repairs[0]).not.toContain(
+      WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
+    );
   });
 });
