@@ -10,10 +10,21 @@ import type {
 
 // V15 only. Removes a running word only when a negation directly governs it
 // ("não é corrida", "nada de corrida", "em vez de correr", "sem precisar
-// correr"). An intensifier right after it ("evite correr muito", "não precisa
-// correr rápido") still admits some running, so that phrase is kept and flagged.
-const NEGATED_RUNNING_V15 =
-  /\b(?:nao\s+(?:(?:faca|pratique|realize|inicie|comece|e|e\s+preciso|precisa(?:\s+de)?|ha|tem|deve|vai)\s+)?|evite\s+|sem\s+(?:(?:precisar|necessidade)\s+(?:de\s+)?)?|nada\s+de\s+|nem\s+(?!que\b)|em\s+vez\s+de\s+|ao\s+inves\s+de\s+|no\s+lugar\s+de\s+)(?:a\s+|o\s+|um\s+|uma\s+)?(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)\b(?!\s+(?:muito|rapido|tanto|forte|demais|so|apenas)\b)/gu;
+// correr", "não introduzir corrida"). An intensifier right after it ("evite
+// correr muito", "não precisa correr rápido") still admits some running, so
+// that phrase is kept and flagged.
+// Negated prescription verbs: only whitelisted filler words may sit between
+// verb and term, so punctuation, "mas", "porém" or "e depois" end the negation.
+const PRESCRIPTION_VERB = String.raw`(?:introduzir|introduza|incluir|inclua|adicionar|adicione|inserir|insira|prescrever|prescreva|usar|use|fazer|faca|realizar|realize|programar|programe|planejar|planeje|propor|proponha)`;
+const PRESCRIPTION_FILLER = String.raw`(?:(?:a|o|as|os|um|uma|nenhum|nenhuma|qualquer|tipo|de|da|do|nem|mesmo|ainda|nesta|nessa|neste|nesse|fase|semana|modalidade|plano|programa|treino|trechos?|tiros?|blocos?|sessao|sessoes|intervalos?)\s+){0,4}`;
+// "não evite corrida" / "não fique sem corrida" are double negations: running
+// is prescribed, so "evite"/"sem" right after another negation never counts.
+const NOT_DOUBLE_NEGATED = String.raw`(?<!\b(?:nao|nunca)\s+(?:[a-z]+\s+)?)`;
+const RUNNING_WORD = String.raw`(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)`;
+const NEGATED_RUNNING_V15 = new RegExp(
+  String.raw`\b(?:(?:nao|nunca|${NOT_DOUBLE_NEGATED}sem)\s+${PRESCRIPTION_VERB}\s+${PRESCRIPTION_FILLER}|nao\s+(?:(?:faca|pratique|realize|inicie|comece|e|e\s+preciso|precisa(?:\s+de)?|ha|tem|deve|vai)\s+)?|${NOT_DOUBLE_NEGATED}evite\s+|${NOT_DOUBLE_NEGATED}sem\s+(?:(?:precisar|necessidade)\s+(?:de\s+)?)?|nada\s+de\s+|nem\s+(?!que\b)|em\s+vez\s+de\s+|ao\s+inves\s+de\s+|no\s+lugar\s+de\s+)(?:a\s+|o\s+|um\s+|uma\s+)?${RUNNING_WORD}\b(?!\s+(?:muito|rapido|tanto|forte|demais|so|apenas)\b)`,
+  'gu',
+);
 
 function positiveExecutionText(text: string, revision = 14): string {
   const normalized = text

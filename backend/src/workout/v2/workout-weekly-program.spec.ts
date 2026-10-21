@@ -880,6 +880,16 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       'Não é preciso correr para progredir.',
       'Sem corrida nem trote.',
       'Caminhada no lugar de corrida.',
+      // Battery 21/10 (c077b45): walking adaptationRules[3], term "corrida".
+      'Não introduzir corrida nesta modalidade sem autorização explícita.',
+      'Nunca inclua trote nesta fase.',
+      'Sem adicionar corrida.',
+      'Não prescrever nenhum tipo de corrida.',
+      'Não incluir trechos de trote nesta semana.',
+      'Nunca programe tiros de corrida.',
+      'Não usar corrida como progressão.',
+      'Não propor corrida sem autorização explícita.',
+      'Não realizar corrida; caminhe.',
     ])('admits the legitimate negation %p', (text) => {
       expect(conflict(text)).toBe(false);
     });
@@ -891,6 +901,18 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       'Nem que seja um trote leve, acelere no final.',
       'Caminhada, não corrida; depois faça um minuto de trote.',
       'Em vez de caminhar, corra cinco minutos.',
+      'Introduzir corrida.',
+      'Incluir trote no final.',
+      'Adicionar corrida leve.',
+      'Introduzir corrida sem autorização.',
+      'Não evite corrida.',
+      'Nunca evite trote.',
+      'Não fique sem corrida.',
+      'Não precisa correr, mas inclua trote.',
+      'Não introduzir caminhada, mas incluir trote.',
+      'Não reduzir o ritmo e depois incluir corrida.',
+      'Não incluir aquecimento, introduzir corrida.',
+      'Não usar fone durante a corrida.',
     ])('still rejects running prescribed in %p', (text) => {
       expect(conflict(text)).toBe(true);
     });
