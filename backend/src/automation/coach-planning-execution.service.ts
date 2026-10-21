@@ -1048,6 +1048,8 @@ export class CoachPlanningExecutionService {
         userId,
         field: CoachProfileAcquisitionField.TRAINING_MODALITY,
         isActive: true,
+        // Same row the snapshot projects: an active CONFIRMED value wins.
+        status: CoachProfileValueStatus.CONFIRMED,
       },
       orderBy: { updatedAt: 'desc' },
       select: { source: true, status: true },

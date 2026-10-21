@@ -1867,6 +1867,11 @@ describe('CoachPlanningExecutionService', () => {
       readonly profileModality?: string;
       readonly capacityKm?: number;
       readonly storedSource?: string;
+      readonly storedRows?: readonly {
+        readonly source: string;
+        readonly status: string;
+        readonly updatedAt: Date;
+      }[];
       readonly answeredModality?: string;
       readonly originalRequestMessageId?: string;
     }) {
@@ -1955,16 +1960,30 @@ describe('CoachPlanningExecutionService', () => {
         undefined,
         workoutBuilder as unknown as GenerateWorkoutPlanV2InputBuilder,
       );
-      const fieldValue = jest.fn((query: { where: { createdAt?: unknown } }) =>
-        Promise.resolve(
-          query.where.createdAt
-            ? options.answeredModality
-              ? { textValue: options.answeredModality }
-              : null
-            : options.storedSource
-              ? { source: options.storedSource, status: 'CONFIRMED' }
-              : null,
-        ),
+      const storedRow = (status: unknown) => {
+        if (options.storedRows)
+          return (
+            [...options.storedRows]
+              .filter((row) => status === undefined || row.status === status)
+              .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+              .map(({ source, status: rowStatus }) => ({
+                source,
+                status: rowStatus,
+              }))[0] ?? null
+          );
+        return options.storedSource
+          ? { source: options.storedSource, status: 'CONFIRMED' }
+          : null;
+      };
+      const fieldValue = jest.fn(
+        (query: { where: { createdAt?: unknown; status?: unknown } }) =>
+          Promise.resolve(
+            query.where.createdAt
+              ? options.answeredModality
+                ? { textValue: options.answeredModality }
+                : null
+              : storedRow(query.where.status),
+          ),
       );
       const message = jest.fn().mockResolvedValue({
         content: 'monta um treino pra mim agora',
@@ -2028,6 +2047,34 @@ describe('CoachPlanningExecutionService', () => {
         });
       },
     );
+
+    it('reads the confirmed user row even when a newer unconfirmed row is active', async () => {
+      const s = runningSubject({
+        profileModality: 'RUNNING',
+        storedRows: [
+          {
+            source: 'USER_REPORTED',
+            status: 'CONFIRMED',
+            updatedAt: new Date('2026-10-14T12:00:00Z'),
+          },
+          {
+            source: 'ONBOARDING',
+            status: 'ANSWERED_UNCONFIRMED',
+            updatedAt: new Date('2026-10-19T12:00:00Z'),
+          },
+        ],
+      });
+      await s.run();
+      expect(s.fieldValue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: 'CONFIRMED' }),
+        }),
+      );
+      expect(s.context().runningModalityPrompt).toBeUndefined();
+      expect(s.context()).toMatchObject({
+        requiresRunningCapacityProfile: true,
+      });
+    });
 
     it('does not confirm a modality declared in the message', async () => {
       const s = runningSubject({
