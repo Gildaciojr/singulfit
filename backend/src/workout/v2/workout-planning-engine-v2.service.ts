@@ -31,8 +31,10 @@ import {
   compileWorkoutWeeklyProgram,
   isWeeklyVolumeReduction,
   WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
+  WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE,
   WEEKLY_VOLUME_REPAIR_GUIDANCE,
   weeklyProgramRepairAllowed,
+  weeklyProgramRunningTextFindings,
 } from './workout-weekly-program.compiler';
 import {
   compileWorkoutDraftV14,
@@ -680,11 +682,23 @@ export class WorkoutPlanningEngineV2Service {
               )
                 throw error;
               repairAttempted = true;
+              // modality.publicText carries no field: name it for the repair.
+              const publicTextFindings =
+                definition.version >= 15 &&
+                error.validation.issues.some(
+                  (i) => i.code === 'MODALITY_ACTIVITY_CONFLICT',
+                )
+                  ? weeklyProgramRunningTextFindings(
+                      initial.outputText,
+                      resolvedStrategy,
+                    )
+                  : [];
               return this.canonicalJson({
                 ...payload,
                 repair: {
                   originalDraft: initial.outputText,
                   validationIssues: error.validation.issues,
+                  ...(publicTextFindings.length ? { publicTextFindings } : {}),
                   immutableFields: [
                     'currentRequest',
                     'context',
@@ -710,6 +724,9 @@ export class WorkoutPlanningEngineV2Service {
                       (i) => i.reason === 'PROGRESSION_PUBLIC_TEXT_INVALID',
                     )
                       ? ` ${WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE}`
+                      : '') +
+                    (publicTextFindings.length
+                      ? ` ${WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE}`
                       : ''),
                 },
               });

@@ -27,6 +27,28 @@ function positiveExecutionText(text: string, revision = 14): string {
     .join(' ');
 }
 
+const RUNNING_TERMS = {
+  // Activity name/instruction.
+  ACTIVITY:
+    /\b(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)\b/u,
+  // Title, adaptation rules, labels, block titles and alerts.
+  PUBLIC: /\b(?:corrida|correr|trote|trotes|jogging|sprints?|run|fartlek)\b/u,
+} as const;
+
+/** The running term the WALKING check matches after removing legitimate
+ * negations, or null. Same rule the validator applies; exported so a repair
+ * can name the exact field and term instead of an opaque path. */
+export function workoutRunningTerm(
+  text: string,
+  revision: number,
+  scope: keyof typeof RUNNING_TERMS,
+): string | null {
+  return (
+    positiveExecutionText(text, revision).match(RUNNING_TERMS[scope])?.[0] ??
+    null
+  );
+}
+
 export function workoutModalityActivityIssue(
   activity: WorkoutActivityV2,
   block: WorkoutBlockType,
@@ -36,14 +58,12 @@ export function workoutModalityActivityIssue(
   const walking =
     strategy.modality === 'WALKING' &&
     strategy.runningTransitionAuthorized !== true;
-  const text = positiveExecutionText(
-    `${activity.name}. ${activity.instruction}`,
-    revision,
-  );
   const runningText =
-    /\b(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)\b/u.test(
-      text,
-    );
+    workoutRunningTerm(
+      `${activity.name}. ${activity.instruction}`,
+      revision,
+      'ACTIVITY',
+    ) !== null;
   let invalid = false;
   if (walking)
     invalid =
@@ -100,10 +120,8 @@ export function workoutModalityPlanIssues(
       ]),
     ];
     if (
-      publicTexts.some((text) =>
-        /\b(?:corrida|correr|trote|trotes|jogging|sprints?|run|fartlek)\b/u.test(
-          positiveExecutionText(text, revision),
-        ),
+      publicTexts.some(
+        (text) => workoutRunningTerm(text, revision, 'PUBLIC') !== null,
       )
     )
       issues.push({

@@ -2,6 +2,7 @@ import {
   compileWorkoutWeeklyProgram,
   classifyWeeklyFailure,
   weeklyProgramRepairAllowed,
+  weeklyProgramRunningTextFindings,
 } from './workout-weekly-program.compiler';
 import {
   buildWorkoutWeeklyBlueprint,
@@ -1208,6 +1209,73 @@ describe('Backend-owned weekly slots V15, no provider', () => {
           resolved,
         ),
       ).not.toBeNull();
+    });
+  });
+  // Battery 21/10 (635a094): walking kept MODALITY_ACTIVITY_CONFLICT at
+  // modality.publicText (no category, reason or field) through the repair.
+  describe('walking running-text findings for the repair', () => {
+    const f = weeklyProgramFixture('WALKING');
+    const slot = f.program.slots.session_1;
+    const dirty: WorkoutWeeklyProgram = {
+      ...f.program,
+      title: 'Semana de caminhada e corrida',
+      slots: {
+        ...f.program.slots,
+        session_1: {
+          ...slot,
+          recovery: 'Descanse; um trote leve ajuda na recuperação.',
+          main: {
+            ...slot.main,
+            activities: slot.main.activities.map((a) => ({
+              ...a,
+              instruction: 'Caminhe e, no fim, corra dois minutos.',
+              alerts: ['Caminhada, não é corrida.'],
+            })),
+          },
+        },
+      },
+    };
+    it('names each field and the term the validator matched', () => {
+      expect(() => compile(dirty, 'WALKING')).toThrow();
+      expect(
+        weeklyProgramRunningTextFindings(JSON.stringify(dirty), f.strategy),
+      ).toEqual([
+        {
+          field: 'title',
+          term: 'corrida',
+          excerpt: 'Semana de caminhada e corrida',
+        },
+        {
+          field: 'slots.session_1.recovery',
+          term: 'trote',
+          excerpt: 'Descanse; um trote leve ajuda na recuperação.',
+        },
+        {
+          field: 'slots.session_1.main.activities[0].instruction',
+          term: 'corra',
+          excerpt: 'Caminhe e, no fim, corra dois minutos.',
+        },
+      ]);
+    });
+    it('finds nothing in a clean program, outside WALKING or in malformed text', () => {
+      expect(
+        weeklyProgramRunningTextFindings(JSON.stringify(f.program), f.strategy),
+      ).toEqual([]);
+      const running = weeklyProgramFixture('RUNNING');
+      expect(
+        weeklyProgramRunningTextFindings(
+          JSON.stringify(dirty),
+          running.strategy,
+        ),
+      ).toEqual([]);
+      expect(
+        weeklyProgramRunningTextFindings(JSON.stringify(dirty), {
+          ...f.strategy,
+          runningTransitionAuthorized: true,
+        }),
+      ).toEqual([]);
+      for (const raw of ['{', 'null', '[]', '{"slots":7,"title":3}'])
+        expect(weeklyProgramRunningTextFindings(raw, f.strategy)).toEqual([]);
     });
   });
 });

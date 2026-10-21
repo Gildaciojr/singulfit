@@ -1,4 +1,7 @@
-import { WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE } from './workout-weekly-program.compiler';
+import {
+  WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
+  WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE,
+} from './workout-weekly-program.compiler';
 import { weeklyProgramFixture } from './workout-weekly-program.fixtures';
 import { AIJobStatus, AIJobType, FitnessGoal } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -766,5 +769,32 @@ describe('V15 weekly slots engine admission, bounded repair and historical routi
     expect(parser.repairs[0]).not.toContain(
       WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
     );
+  });
+  it('names the walking field and running term in the repair payload', async () => {
+    const valid = weeklyProgramFixture('WALKING').program;
+    const invalid = { ...valid, title: 'Semana de caminhada e corrida' };
+    const s = await subject(
+      [JSON.stringify(invalid), JSON.stringify(valid)],
+      'WALKING',
+    );
+    const output = await s.engine.generateCandidate(s.input);
+    expect(output.output.validation.status).not.toBe('INVALID');
+    expect(s.repairs).toHaveLength(1);
+    const repair = (
+      JSON.parse(s.repairs[0]) as {
+        repair: {
+          instruction: string;
+          publicTextFindings?: readonly { field: string; term: string }[];
+        };
+      }
+    ).repair;
+    expect(repair.publicTextFindings).toEqual([
+      expect.objectContaining({ field: 'title', term: 'corrida' }),
+    ]);
+    expect(repair.instruction).toContain(WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE);
+    // Other repairs carry no findings.
+    const parser = await subject(['{', JSON.stringify(valid)], 'WALKING');
+    await parser.engine.generateCandidate(parser.input);
+    expect(parser.repairs[0]).not.toContain('publicTextFindings');
   });
 });

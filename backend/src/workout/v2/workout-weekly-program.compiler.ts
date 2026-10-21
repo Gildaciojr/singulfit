@@ -15,6 +15,7 @@ import {
   WorkoutDraftCompilationError,
 } from './workout-v14.compiler';
 import { draftSchemaIssue } from './workout-v14.schema';
+import { workoutRunningTerm } from './workout-modality-expertise.policy';
 import {
   buildWorkoutWeeklyBlueprint,
   workoutWeeklyProgramSchema,
@@ -119,6 +120,87 @@ export function normalizeCircuitSetsPerRound(
       ]),
     ),
   };
+}
+export interface WeeklyProgramTextField {
+  readonly field: string;
+  readonly text: string;
+  readonly scope: 'ACTIVITY' | 'PUBLIC';
+}
+/** Model-authored V15 texts that reach the WALKING running check: title,
+ * weekly rationale, adaptation rules, slot recovery and label (session and
+ * main block title) and alerts (PUBLIC); activity name/instruction (ACTIVITY).
+ * Engine templates are excluded: they never mention running. Raw provider
+ * text is untrusted, so every access is shape-checked. */
+export function weeklyProgramTextFields(
+  value: unknown,
+): WeeklyProgramTextField[] {
+  const out: WeeklyProgramTextField[] = [];
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v);
+  const push = (
+    field: string,
+    text: unknown,
+    scope: WeeklyProgramTextField['scope'],
+  ) => {
+    if (typeof text === 'string') out.push({ field, text, scope });
+  };
+  const each = (v: unknown, visit: (item: unknown, i: number) => void) => {
+    if (Array.isArray(v)) v.forEach(visit);
+  };
+  if (!isRecord(value)) return out;
+  push('title', value.title, 'PUBLIC');
+  push('weeklyRationale', value.weeklyRationale, 'PUBLIC');
+  each(value.adaptationRules, (rule, i) =>
+    push(`adaptationRules[${i}]`, rule, 'PUBLIC'),
+  );
+  if (!isRecord(value.slots)) return out;
+  for (const [key, slot] of Object.entries(value.slots)) {
+    if (!isRecord(slot)) continue;
+    push(`slots.${key}.label`, slot.label, 'PUBLIC');
+    push(`slots.${key}.recovery`, slot.recovery, 'PUBLIC');
+    for (const phase of ['warmup', 'main', 'cooldown'] as const) {
+      const block = slot[phase];
+      if (!isRecord(block)) continue;
+      each(block.activities, (activity, i) => {
+        if (!isRecord(activity)) return;
+        const path = `slots.${key}.${phase}.activities[${i}]`;
+        push(`${path}.name`, activity.name, 'ACTIVITY');
+        push(`${path}.instruction`, activity.instruction, 'ACTIVITY');
+        each(activity.alerts, (alert, j) =>
+          push(`${path}.alerts[${j}]`, alert, 'PUBLIC'),
+        );
+      });
+    }
+  }
+  return out;
+}
+export interface WeeklyRunningTextFinding {
+  readonly field: string;
+  readonly term: string;
+  readonly excerpt: string;
+}
+/** For a WALKING repair: which field of the rejected draft holds which
+ * running term (validator rule, after legitimate negations). Empty outside
+ * WALKING or with an authorized running transition. Never logged. */
+export function weeklyProgramRunningTextFindings(
+  text: string,
+  strategy: WorkoutPlanningStrategy,
+): WeeklyRunningTextFinding[] {
+  if (
+    strategy.modality !== 'WALKING' ||
+    strategy.runningTransitionAuthorized === true
+  )
+    return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  return weeklyProgramTextFields(value).flatMap(({ field, text, scope }) => {
+    const term = workoutRunningTerm(text, 15, scope);
+    return term ? [{ field, term, excerpt: text.slice(0, 240) }] : [];
+  });
 }
 export function compileWorkoutWeeklyProgram(
   text: string,
@@ -543,6 +625,8 @@ export function isWeeklyVolumeReduction(
  * slots.session_N.<phase>.activities[K-1].progression[i] (b_M counts the
  * present phases in warmup, main, cooldown order). Only the condition is
  * model text; the action is authored by the compiler. */
+export const WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE =
+  'Walking text: each entry of repair.publicTextFindings names a field of your program and the running term found in it. Rewrite only those texts without that term, even negated; keep every activity mode WALK and every dose unchanged.';
 export const WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE =
   'Progression text: a path s_N_b_M_a_K.progression[i] is slot session_N, block M in warmup/main/cooldown order among the present phases, activity K (1-based). Rewrite only that progression condition as one plain sentence of 3+ words and at most 240 characters using only letters, digits, spaces and , . % ( ) -; no colon, semicolon, slash, quotes or symbols such as ≤ ≥ + ×; do not name equipment, load, pace or heart rate; never tell the user to ignore pain. If no such condition fits, return an empty progression for that activity. Never raise change, volume or intensity.';
 export const WEEKLY_VOLUME_REPAIR_GUIDANCE =
