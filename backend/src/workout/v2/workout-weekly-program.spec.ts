@@ -833,6 +833,90 @@ describe('Backend-owned weekly slots V15, no provider', () => {
     ] as const)
       expect(draftSchemaIssue(withEffort(effort), limited)).toBeNull();
   });
+  // Battery 21/10 (6439be9): walking rejected with MODALITY_ACTIVITY_CONFLICT
+  // at modality.publicText. Engine templates are clean (offline replay); the
+  // model wrote legitimate negations the V15 filter did not recognize.
+  describe('walking public text negations', () => {
+    const f = weeklyProgramFixture('WALKING');
+    const slot = f.program.slots.session_1;
+    const withText = (text: string): WorkoutWeeklyProgram => ({
+      ...f.program,
+      title: `Semana de caminhada. ${text}`,
+      weeklyRationale: `${f.program.weeklyRationale} ${text}`,
+      slots: {
+        ...f.program.slots,
+        session_1: {
+          ...slot,
+          main: {
+            ...slot.main,
+            activities: slot.main.activities.map((a) => ({
+              ...a,
+              instruction: `${a.instruction} ${text}`,
+            })),
+          },
+        },
+      },
+    });
+    const conflict = (text: string) => {
+      try {
+        compile(withText(text), 'WALKING');
+        return false;
+      } catch (error: unknown) {
+        if (!(error instanceof WorkoutDraftCompilationError)) throw error;
+        return error.validation.issues.some(
+          (i) => i.code === 'MODALITY_ACTIVITY_CONFLICT',
+        );
+      }
+    };
+    it.each([
+      'Caminhada, não é corrida.',
+      'Nada de corrida nesta fase.',
+      'Sem precisar correr.',
+      'Caminhe em vez de correr.',
+      'Ao invés de correr, caminhe.',
+      'Você não precisa correr.',
+      'Não é preciso correr para progredir.',
+      'Sem corrida nem trote.',
+      'Caminhada no lugar de corrida.',
+    ])('admits the legitimate negation %p', (text) => {
+      expect(conflict(text)).toBe(false);
+    });
+    it.each([
+      'Semana de caminhada e corrida.',
+      'Não é só caminhada: inclua um trote leve.',
+      'Evite correr muito.',
+      'Você não precisa correr rápido.',
+      'Nem que seja um trote leve, acelere no final.',
+      'Caminhada, não corrida; depois faça um minuto de trote.',
+      'Em vez de caminhar, corra cinco minutos.',
+    ])('still rejects running prescribed in %p', (text) => {
+      expect(conflict(text)).toBe(true);
+    });
+    it('still rejects a structured RUN bout regardless of the wording', () => {
+      const run = {
+        ...f.program,
+        slots: {
+          ...f.program.slots,
+          session_1: {
+            ...slot,
+            main: {
+              ...slot.main,
+              activities: slot.main.activities.map((a) =>
+                a.kind === 'ENDURANCE'
+                  ? {
+                      ...a,
+                      mode: 'RUN' as const,
+                      instruction: 'Caminhada, não é corrida.',
+                    }
+                  : a,
+              ),
+            },
+          },
+        },
+      };
+      expect(() => compile(run, 'WALKING')).toThrow();
+    });
+  });
   // Battery 21/10 (6439be9): crossfit kept sets 3 inside ROUNDS after the
   // bounded repair -> CIRCUIT_DOSE_IS_PER_ROUND, DOSE_EXCEEDS_AUTHORED_BUDGET,
   // KNOWN_DOSE_EXCEEDS_ALLOCATION and SEQUENTIAL_DOSE_EXCEEDS_SHARED_CLOCK.

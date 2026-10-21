@@ -8,16 +8,19 @@ import type {
   WorkoutPlanValidationIssue,
 } from './workout-plan-v2.contract';
 
+// V15 only. Removes a running word only when a negation directly governs it
+// ("não é corrida", "nada de corrida", "em vez de correr", "sem precisar
+// correr"). An intensifier right after it ("evite correr muito", "não precisa
+// correr rápido") still admits some running, so that phrase is kept and flagged.
+const NEGATED_RUNNING_V15 =
+  /\b(?:nao\s+(?:(?:faca|pratique|realize|inicie|comece|e|e\s+preciso|precisa(?:\s+de)?|ha|tem|deve|vai)\s+)?|evite\s+|sem\s+(?:(?:precisar|necessidade)\s+(?:de\s+)?)?|nada\s+de\s+|nem\s+(?!que\b)|em\s+vez\s+de\s+|ao\s+inves\s+de\s+|no\s+lugar\s+de\s+)(?:a\s+|o\s+|um\s+|uma\s+)?(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)\b(?!\s+(?:muito|rapido|tanto|forte|demais|so|apenas)\b)/gu;
+
 function positiveExecutionText(text: string, revision = 14): string {
   const normalized = text
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
     .toLowerCase();
-  if (revision >= 15)
-    return normalized.replace(
-      /\b(?:nao\s+(?:(?:faca|pratique|realize|inicie|comece)\s+)?|evite\s+|sem\s+)(?:a\s+|o\s+)?(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)\b/gu,
-      ' ',
-    );
+  if (revision >= 15) return normalized.replace(NEGATED_RUNNING_V15, ' ');
   return normalized
     .split(/[.;!\n]/u)
     .filter((part) => !/^\s*(?:nao|evite|sem)\b/u.test(part))
