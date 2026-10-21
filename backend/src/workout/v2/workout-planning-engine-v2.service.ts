@@ -699,7 +699,8 @@ export class WorkoutPlanningEngineV2Service {
                         isWeeklyVolumeReduction(i) ||
                         i.reason === 'DOSE_EXCEEDS_AUTHORED_BUDGET' ||
                         i.reason === 'CIRCUIT_SINGLE_ROUND_UNDERFILLED' ||
-                        i.reason === 'TEXT_DOSE_LATERALITY_CONTRADICTION',
+                        i.reason === 'TEXT_DOSE_LATERALITY_CONTRADICTION' ||
+                        i.reason === 'CIRCUIT_DOSE_IS_PER_ROUND',
                     )
                       ? ` ${WEEKLY_VOLUME_REPAIR_GUIDANCE}`
                       : ''),

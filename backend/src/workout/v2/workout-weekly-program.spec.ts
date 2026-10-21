@@ -741,6 +741,40 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       }),
     ).toBe('MISSING_EVIDENCE');
   });
+  // Battery 21/10 rerun: crossfit/home sent sets 3 inside ROUNDS (compiler
+  // CIRCUIT_DOSE_IS_PER_ROUND). The schema now explains the per-round dose
+  // and the EMOM cycle unit; admission itself is unchanged.
+  it('documents the per-round dose and EMOM cycles in the V15 schema only', () => {
+    const describedSets = (scenario: 'HOME' | 'CROSSFIT', phase: string) => {
+      const f = weeklyProgramFixture(scenario);
+      const schema = workoutWeeklyProgramSchema(
+        f.blueprint,
+        f.context,
+        f.strategy,
+      );
+      const defs = schema.schema.$defs as Record<
+        string,
+        { properties: Record<string, { items: { anyOf: unknown[] } }> }
+      >;
+      return JSON.stringify(defs[phase].properties.activities.items.anyOf);
+    };
+    expect(describedSets('HOME', 'main')).toContain('a dose é por rodada');
+    expect(describedSets('CROSSFIT', 'main')).toContain('a dose é por rodada');
+    // Warm-up has only SEQUENTIAL clocks and no resistance: no description.
+    expect(describedSets('HOME', 'warmup')).not.toContain('por rodada');
+    const crossfit = weeklyProgramFixture('CROSSFIT');
+    expect(
+      JSON.stringify(
+        workoutWeeklyProgramSchema(
+          crossfit.blueprint,
+          crossfit.context,
+          crossfit.strategy,
+        ).schema,
+      ),
+    ).toContain('1 minuto por atividade');
+    // Admission is unchanged: the QA program still compiles and validates.
+    expect(() => compile(crossfit.program, 'CROSSFIT')).not.toThrow();
+  });
   // Battery 21/10: gym_knee rejected 18x INTENSITY_EXCESSIVE because the
   // schema let RPE 6-7 / RIR 2 through a limited context the compiler refuses.
   it('bounds effort in a limited context exactly like the compiler envelope', () => {

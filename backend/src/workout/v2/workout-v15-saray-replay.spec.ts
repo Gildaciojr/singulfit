@@ -189,6 +189,28 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
     expect(result.output.sessions).toHaveLength(3);
   });
 
+  // Battery 21/10 rerun: crossfit/home repairs saw CIRCUIT_DOSE_IS_PER_ROUND
+  // without the per-round guidance and kept sets > 1 inside ROUNDS.
+  it('sends the per-round dose guidance when only CIRCUIT_DOSE_IS_PER_ROUND fails', async () => {
+    const full = JSON.parse(reducedProgram(original, 3)) as Program;
+    const slot = Object.values(full.slots).find(
+      (s) => s.main.clock.format === 'ROUNDS',
+    );
+    const resistance = slot?.main.activities.find(
+      (a) => a.kind === 'RESISTANCE',
+    );
+    if (!resistance) throw new Error('replay circuit missing');
+    resistance.sets = 2;
+    const s = await subject([
+      JSON.stringify(full),
+      reducedProgram(original, 3),
+    ]);
+    await s.engine.generateCandidate(s.input);
+    expect(s.repairs).toHaveLength(1);
+    expect(s.repairs[0]).toContain('CIRCUIT_DOSE_IS_PER_ROUND');
+    expect(s.repairs[0]).toContain('sets count per round');
+  });
+
   it('accepts a full circuit without an extra provider call', async () => {
     const s = await subject([reducedProgram(original, 3)]);
     await s.engine.generateCandidate(s.input);

@@ -296,6 +296,31 @@ function objectProperties(schema: Schema): Record<string, Schema> {
   return schema.properties as Record<string, Schema>;
 }
 /**
+ * Same activity array; RESISTANCE.sets explains the V14 compiler rule
+ * CIRCUIT_DOSE_IS_PER_ROUND. Description only: admission is unchanged.
+ */
+function describeDosePerRound(array: Schema): Schema {
+  const items = array.items as Schema;
+  return {
+    ...array,
+    items: {
+      anyOf: (items.anyOf as Schema[]).map((variant) => {
+        const properties = objectProperties(variant);
+        return (properties.kind.enum as string[])[0] === 'RESISTANCE'
+          ? obj({
+              ...properties,
+              sets: {
+                ...properties.sets,
+                description:
+                  'SEQUENTIAL: séries do exercício. ROUNDS/EMOM/AMRAP/FOR_TIME/INTERVAL: use 1; a dose é por rodada e o relógio repete.',
+              },
+            })
+          : variant;
+      }),
+    },
+  };
+}
+/**
  * The V2 validator requires publicIdentity on every non-ENDURANCE activity,
  * except executable TIMED locomotion. Mirror that here so the provider
  * cannot return a null identity the validator would reject.
@@ -481,7 +506,14 @@ export function workoutWeeklyProgramSchema(
                 format: enumeration(['FOR_TIME']),
                 rounds: integer(1, 30),
               }),
-              obj({ format: enumeration(['EMOM']), cycles: integer(1, 60) }),
+              obj({
+                format: enumeration(['EMOM']),
+                cycles: {
+                  ...integer(1, 60),
+                  description:
+                    'Rotações completas: cada rotação dura 1 minuto por atividade do bloco.',
+                },
+              }),
               obj({
                 format: enumeration(['INTERVAL']),
                 rounds: integer(1, 30),
@@ -489,10 +521,13 @@ export function workoutWeeklyProgramSchema(
               }),
             ]
           : [sequential, rounds];
+    const repeated = clocks.some((c) => c !== sequential);
     return obj({
       budgetSeconds: integer(phase === 'main' ? 60 : 60, cap),
       clock: { anyOf: clocks },
-      activities: activities(phase),
+      activities: repeated
+        ? describeDosePerRound(activities(phase))
+        : activities(phase),
     });
   }
   const definitions: Record<string, Schema> = {};
