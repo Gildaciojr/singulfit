@@ -12,7 +12,10 @@ import {
 } from './workout-weekly-program.contract';
 import { weeklyProgramFixture } from './workout-weekly-program.fixtures';
 import { V14_SCENARIOS } from './workout-v14.fixtures';
-import { WorkoutDraftCompilationError } from './workout-v14.compiler';
+import {
+  compileWorkoutDraftV14,
+  WorkoutDraftCompilationError,
+} from './workout-v14.compiler';
 import { WorkoutPlanV2Validator } from './workout-plan-v2.validator';
 import { WorkoutPlanV2Parser } from './workout-plan-v2.parser';
 import { WorkoutPlanV2Formatter } from './workout-plan-v2.formatter';
@@ -829,5 +832,198 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       null,
     ] as const)
       expect(draftSchemaIssue(withEffort(effort), limited)).toBeNull();
+  });
+  // Battery 21/10 (6439be9): crossfit kept sets 3 inside ROUNDS after the
+  // bounded repair -> CIRCUIT_DOSE_IS_PER_ROUND, DOSE_EXCEEDS_AUTHORED_BUDGET,
+  // KNOWN_DOSE_EXCEEDS_ALLOCATION and SEQUENTIAL_DOSE_EXCEEDS_SHARED_CLOCK.
+  describe('per-round dose normalization', () => {
+    type Main = WorkoutWeeklyProgram['slots'][string]['main'];
+    const crossfit = weeklyProgramFixture('CROSSFIT');
+    const everyMain = (
+      f: ReturnType<typeof weeklyProgramFixture>,
+      change: (main: Main) => Main,
+    ): WorkoutWeeklyProgram => ({
+      ...f.program,
+      slots: Object.fromEntries(
+        Object.entries(f.program.slots).map(([key, slot]) => [
+          key,
+          { ...slot, main: change(slot.main) },
+        ]),
+      ),
+    });
+    // Shape of the rejected repair: 3 resistance activities, sets 3, 90 s rest.
+    const failedDraft = (clock: Main['clock']) =>
+      everyMain(crossfit, (main) => ({
+        ...main,
+        clock,
+        activities: main.activities.map((a) =>
+          a.kind === 'RESISTANCE' ? { ...a, sets: 3, restSeconds: 90 } : a,
+        ),
+      }));
+    const reasons = (run: () => unknown): string[] => {
+      try {
+        run();
+        return [];
+      } catch (error: unknown) {
+        if (!(error instanceof WorkoutDraftCompilationError)) throw error;
+        return error.validation.issues.map((i) => i.reason ?? i.code);
+      }
+    };
+    it.each([
+      [{ format: 'ROUNDS', rounds: 3 }, 3],
+      [{ format: 'AMRAP' }, null],
+      [{ format: 'EMOM', cycles: 4 }, 12],
+    ] as const)(
+      'admits %j with one set per round and the authored per-round dose',
+      (clock, rounds) => {
+        const candidate = compile(failedDraft(clock), 'CROSSFIT');
+        for (const session of candidate.sessions) {
+          const main = session.blocks.find((b) => b.work !== null);
+          expect(main?.work?.format).toBe(clock.format);
+          expect(main?.work?.rounds).toBe(rounds);
+          for (const a of main?.activities ?? []) {
+            expect(a.kind).toBe('STRENGTH');
+            if (a.kind !== 'STRENGTH') continue;
+            expect(a.sets).toBe(1);
+            expect(a.prescription?.execution).toMatchObject({
+              kind: 'COUNT',
+              minimum: 8,
+              maximum: 12,
+            });
+          }
+        }
+      },
+    );
+    it('keeps the rule at the V14 admission boundary and never mutates the input', () => {
+      const draft = failedDraft({ format: 'ROUNDS', rounds: 3 });
+      const snapshot = JSON.stringify(draft);
+      compile(draft, 'CROSSFIT');
+      expect(JSON.stringify(draft)).toBe(snapshot);
+      // Typed V14 callers are not normalized: sets 3 in ROUNDS still fails.
+      const v14 = crossfit;
+      expect(
+        reasons(() =>
+          compileWorkoutDraftV14(
+            {
+              draftVersion: 14,
+              modality: v14.strategy.modality,
+              objective:
+                v14.strategy.objective.status === 'NOT_SET'
+                  ? 'GENERAL_HEALTH'
+                  : v14.strategy.objective.value,
+              title: 'QA',
+              sessions: Object.values(draft.slots).map((slot, i) => ({
+                weekday: v14.blueprint.slots[i].weekday ?? 'MONDAY',
+                label: slot.label,
+                blocks: [
+                  {
+                    type: 'CONDITIONING',
+                    title: slot.label,
+                    clock: {
+                      format: 'ROUNDS',
+                      rounds: 3,
+                      allocationSeconds: 1080,
+                    },
+                    activities: slot.main.activities,
+                  },
+                ],
+                progression: [],
+              })),
+              progression: [],
+              adaptationRules: ['Reavalie após recuperação adequada.'],
+            },
+            v14.context,
+            v14.strategy,
+            15,
+          ),
+        ),
+      ).toContain('CIRCUIT_DOSE_IS_PER_ROUND');
+    });
+    it('leaves SEQUENTIAL sets intact', () => {
+      const home = weeklyProgramFixture('HOME');
+      const candidate = compile(home.program, 'HOME');
+      const sets = candidate.sessions.flatMap((s) =>
+        s.blocks.flatMap((b) =>
+          b.activities.flatMap((a) => (a.kind === 'STRENGTH' ? [a.sets] : [])),
+        ),
+      );
+      expect(sets.length).toBeGreaterThan(0);
+      expect(sets.every((n) => n === 2)).toBe(true);
+    });
+    it('still rejects a per-round dose that exceeds the budget after normalization', () => {
+      const long = everyMain(crossfit, (main) => ({
+        ...main,
+        clock: { format: 'ROUNDS', rounds: 3 },
+        activities: main.activities.map((a) =>
+          a.kind === 'RESISTANCE'
+            ? {
+                ...a,
+                sets: 3,
+                dose: {
+                  ...a.dose,
+                  unit: 'SECONDS',
+                  minimum: 150,
+                  maximum: 150,
+                },
+              }
+            : a,
+        ),
+      }));
+      // 3 activities x 150 s x 3 rounds = 1350 s > 1080 s budget.
+      expect(reasons(() => compile(long, 'CROSSFIT'))).toContain(
+        'DOSE_EXCEEDS_AUTHORED_BUDGET',
+      );
+    });
+    it('keeps the strength volume cap on SEQUENTIAL sets and on rounds', () => {
+      const home = weeklyProgramFixture('HOME');
+      const sequential = everyMain(home, (main) => ({
+        ...main,
+        activities: main.activities.map((a) =>
+          a.kind === 'RESISTANCE' ? { ...a, sets: 7 } : a,
+        ),
+      }));
+      expect(reasons(() => compile(sequential, 'HOME'))).toContain(
+        'CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE',
+      );
+      // One set per round still counts every round: 4 x 1 x 7 > cap.
+      const rounds = everyMain(home, (main) => ({
+        ...main,
+        clock: { format: 'ROUNDS', rounds: 7 },
+        activities: main.activities.map((a) =>
+          a.kind === 'RESISTANCE' ? { ...a, sets: 3 } : a,
+        ),
+      }));
+      expect(reasons(() => compile(rounds, 'HOME'))).toContain(
+        'CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE',
+      );
+    });
+    it('never hides unauthorized equipment or a beginner effort excess', () => {
+      const unauthorized = (
+        ['BARBELL', 'MACHINE', 'CABLE', 'TREADMILL'] as const
+      ).find((e) => !crossfit.strategy.authorizedEquipment.includes(e));
+      expect(unauthorized).toBeDefined();
+      if (!unauthorized) return;
+      const withEquipment = everyMain(crossfit, (main) => ({
+        ...main,
+        clock: { format: 'ROUNDS', rounds: 3 },
+        activities: main.activities.map((a, i) =>
+          i === 0 && a.kind === 'RESISTANCE'
+            ? { ...a, sets: 3, equipment: [unauthorized] }
+            : a,
+        ),
+      }));
+      expect(() => compile(withEquipment, 'CROSSFIT')).toThrow();
+      const beginner = weeklyProgramFixture('GYM_BEGINNER');
+      const hard = everyMain(beginner, (main) => ({
+        ...main,
+        clock: { format: 'ROUNDS', rounds: 2 },
+        activities: main.activities.map((a) =>
+          a.kind === 'RESISTANCE'
+            ? { ...a, sets: 3, intensity: 'HIGH' as const }
+            : a,
+        ),
+      }));
+      expect(() => compile(hard, 'GYM_BEGINNER')).toThrow();
+    });
   });
 });

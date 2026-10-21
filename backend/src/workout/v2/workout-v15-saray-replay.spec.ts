@@ -149,9 +149,13 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
     await expect(s.engine.generateCandidate(s.input)).rejects.toThrow();
     expect(s.repairs).toHaveLength(1);
     expect(s.repairs[0]).toContain('sets count per round');
-    expect(s.repairs[0]).toContain('CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE');
+    // Sets inside ROUNDS are normalized to one per round before the volume
+    // cap, so the phantom sets x rounds excess no longer reaches the repair.
+    expect(s.repairs[0]).not.toContain('CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE');
+    expect(s.repairs[0]).not.toContain('CIRCUIT_DOSE_IS_PER_ROUND');
     // Downstream correctable issues reach the same single repair.
     expect(s.repairs[0]).toContain('UNCONFIRMED_HOME_SUPPORT');
+    expect(s.repairs[0]).toContain('TEXT_DOSE_LATERALITY_CONTRADICTION');
   });
 
   it('accepts a compliant reduced program on the single repair attempt', async () => {
@@ -190,8 +194,9 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
   });
 
   // Battery 21/10 rerun: crossfit/home repairs saw CIRCUIT_DOSE_IS_PER_ROUND
-  // without the per-round guidance and kept sets > 1 inside ROUNDS.
-  it('sends the per-round dose guidance when only CIRCUIT_DOSE_IS_PER_ROUND fails', async () => {
+  // and still kept sets > 1 inside ROUNDS. It is now normalized up front:
+  // no provider repair is spent and one set per round is delivered.
+  it('normalizes sets inside ROUNDS without spending the repair', async () => {
     const full = JSON.parse(reducedProgram(original, 3)) as Program;
     const slot = Object.values(full.slots).find(
       (s) => s.main.clock.format === 'ROUNDS',
@@ -205,10 +210,17 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
       JSON.stringify(full),
       reducedProgram(original, 3),
     ]);
-    await s.engine.generateCandidate(s.input);
-    expect(s.repairs).toHaveLength(1);
-    expect(s.repairs[0]).toContain('CIRCUIT_DOSE_IS_PER_ROUND');
-    expect(s.repairs[0]).toContain('sets count per round');
+    const result = await s.engine.generateCandidate(s.input);
+    expect(s.repairs).toHaveLength(0);
+    const circuitSets = result.output.sessions.flatMap((session) =>
+      session.blocks
+        .filter((b) => b.work?.format === 'ROUNDS')
+        .flatMap((b) =>
+          b.activities.flatMap((a) => (a.kind === 'STRENGTH' ? [a.sets] : [])),
+        ),
+    );
+    expect(circuitSets.length).toBeGreaterThan(0);
+    expect(circuitSets.every((n) => n === 1)).toBe(true);
   });
 
   it('accepts a full circuit without an extra provider call', async () => {

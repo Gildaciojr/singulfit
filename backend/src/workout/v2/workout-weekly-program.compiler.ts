@@ -79,6 +79,47 @@ function clock(block: WeeklyProgramBlock): WorkoutClockV14 {
     return { ...c, capSeconds: block.budgetSeconds };
   return c;
 }
+/** In a repeated clock the dose is per round (sets x rounds = total), yet the
+ * model keeps sending sets 3 inside ROUNDS even after the bounded repair
+ * (CIRCUIT_DOSE_IS_PER_ROUND, then budget/allocation overflow from the phantom
+ * inter-set pauses). One set per round keeps the authored per-round dose,
+ * rounds, cycles and clock. It can only REMOVE volume and pauses, and runs
+ * before every volume, budget, equipment and safety rule. INTERVAL and
+ * SEQUENTIAL are untouched; the V14 compiler still rejects typed callers. */
+const PER_ROUND_CLOCKS: ReadonlySet<string> = new Set([
+  'ROUNDS',
+  'FOR_TIME',
+  'AMRAP',
+  'EMOM',
+]);
+export function normalizeCircuitSetsPerRound(
+  program: WorkoutWeeklyProgram,
+): WorkoutWeeklyProgram {
+  const block = (b: WeeklyProgramBlock): WeeklyProgramBlock =>
+    PER_ROUND_CLOCKS.has(b.clock.format) &&
+    b.activities.some((a) => a.kind === 'RESISTANCE' && a.sets > 1)
+      ? {
+          ...b,
+          activities: b.activities.map((a) =>
+            a.kind === 'RESISTANCE' && a.sets > 1 ? { ...a, sets: 1 } : a,
+          ),
+        }
+      : b;
+  return {
+    ...program,
+    slots: Object.fromEntries(
+      Object.entries(program.slots).map(([key, slot]) => [
+        key,
+        {
+          ...slot,
+          ...(slot.warmup ? { warmup: block(slot.warmup) } : {}),
+          main: block(slot.main),
+          ...(slot.cooldown ? { cooldown: block(slot.cooldown) } : {}),
+        },
+      ]),
+    ),
+  };
+}
 export function compileWorkoutWeeklyProgram(
   text: string,
   context: WorkoutPlanningContext,
@@ -113,7 +154,7 @@ export function compileWorkoutWeeklyProgram(
     throw new WorkoutDraftCompilationError([
       issue(admission.split(':')[0], admission.split(':')[1], 'STRUCTURAL'),
     ]);
-  const program = value as WorkoutWeeklyProgram;
+  const program = normalizeCircuitSetsPerRound(value as WorkoutWeeklyProgram);
   const errors: WorkoutPlanValidationIssue[] = [];
   const beginner =
     strategy.experience.status !== 'NOT_SET' &&
