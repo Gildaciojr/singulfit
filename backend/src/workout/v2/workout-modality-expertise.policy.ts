@@ -8,30 +8,177 @@ import type {
   WorkoutPlanValidationIssue,
 } from './workout-plan-v2.contract';
 
-// V15 only. Removes a running word only when a negation directly governs it
-// ("não é corrida", "nada de corrida", "em vez de correr", "sem precisar
-// correr", "não introduzir corrida"). An intensifier right after it ("evite
-// correr muito", "não precisa correr rápido") still admits some running, so
-// that phrase is kept and flagged.
-// Negated prescription verbs: only whitelisted filler words may sit between
-// verb and term, so punctuation, "mas", "porém" or "e depois" end the negation.
-const PRESCRIPTION_VERB = String.raw`(?:introduzir|introduza|incluir|inclua|adicionar|adicione|inserir|insira|prescrever|prescreva|usar|use|fazer|faca|realizar|realize|programar|programe|planejar|planeje|propor|proponha)`;
-const PRESCRIPTION_FILLER = String.raw`(?:(?:a|o|as|os|um|uma|nenhum|nenhuma|qualquer|tipo|de|da|do|nem|mesmo|ainda|nesta|nessa|neste|nesse|fase|semana|modalidade|plano|programa|treino|trechos?|tiros?|blocos?|sessao|sessoes|intervalos?)\s+){0,4}`;
-// "não evite corrida" / "não fique sem corrida" are double negations: running
-// is prescribed, so "evite"/"sem" right after another negation never counts.
-const NOT_DOUBLE_NEGATED = String.raw`(?<!\b(?:nao|nunca)\s+(?:[a-z]+\s+)?)`;
-const RUNNING_WORD = String.raw`(?:corrida|correr|corra|trote|trotes|jogging|jog|sprints?|run(?:\s*\/\s*walk)?|fartlek)`;
-const NEGATED_RUNNING_V15 = new RegExp(
-  String.raw`\b(?:(?:nao|nunca|${NOT_DOUBLE_NEGATED}sem)\s+${PRESCRIPTION_VERB}\s+${PRESCRIPTION_FILLER}|nao\s+(?:(?:faca|pratique|realize|inicie|comece|e|e\s+preciso|precisa(?:\s+de)?|ha|tem|deve|vai)\s+)?|${NOT_DOUBLE_NEGATED}evite\s+|${NOT_DOUBLE_NEGATED}sem\s+(?:(?:precisar|necessidade)\s+(?:de\s+)?)?|nada\s+de\s+|nem\s+(?!que\b)|em\s+vez\s+de\s+|ao\s+inves\s+de\s+|no\s+lugar\s+de\s+)(?:a\s+|o\s+|um\s+|uma\s+)?${RUNNING_WORD}\b(?!\s+(?:muito|rapido|tanto|forte|demais|so|apenas)\b)`,
-  'gu',
-);
+// V15 only: clause-level negation. A running term is removed when a negator
+// (não, nunca, sem, evite, nem, nada de) precedes it in the same clause, at
+// most 8 words before, with nothing that starts another predicate between.
+const RUNNING_TOKENS: ReadonlySet<string> = new Set([
+  'corrida',
+  'correr',
+  'corra',
+  'trote',
+  'trotes',
+  'jogging',
+  'jog',
+  'sprint',
+  'sprints',
+  'run',
+  'fartlek',
+]);
+// Clause boundaries: punctuation, "mas", "porém" ("e depois" via "e" below).
+const CLAUSE_BREAK: ReadonlySet<string> = new Set([
+  ',',
+  '.',
+  ';',
+  ':',
+  '!',
+  '?',
+  '(',
+  ')',
+  '-',
+  '–',
+  '—',
+  'mas',
+  'porem',
+]);
+// Words that coordinate a new action ("sem dor e com trote leve"). Checked on
+// the accented token, so the verb "é" never reads as the conjunction "e".
+const GOVERNANCE_BREAK: ReadonlySet<string> = new Set([
+  'e',
+  'ou',
+  'com',
+  'depois',
+  'entao',
+  'contudo',
+  'todavia',
+  'exceto',
+  'salvo',
+]);
+// "evite correr muito" / "não precisa correr rápido" still admit running.
+const INTENSIFIERS: ReadonlySet<string> = new Set([
+  'muito',
+  'rapido',
+  'tanto',
+  'forte',
+  'demais',
+  'so',
+  'apenas',
+]);
+// Running that happens: "não usar fone durante a corrida".
+const RUNNING_CONTEXT: ReadonlySet<string> = new Set([
+  'durante',
+  'apos',
+  'enquanto',
+  'ao',
+  'na',
+  'no',
+  'nas',
+  'nos',
+]);
+// After não/nunca these invert it: "não evite", "não fique sem", "não deixe de".
+const INVERTERS: ReadonlySet<string> = new Set([
+  'evite',
+  'sem',
+  'deixe',
+  'pare',
+  'esqueca',
+]);
+const ARTICLES: ReadonlySet<string> = new Set([
+  'a',
+  'o',
+  'as',
+  'os',
+  'um',
+  'uma',
+]);
+const SUBSTITUTIONS: ReadonlySet<string> = new Set([
+  'em vez de',
+  'ao inves de',
+  'no lugar de',
+]);
+const MAX_NEGATION_GAP = 8;
+
+interface ClauseToken {
+  readonly raw: string;
+  readonly plain: string;
+}
+
+function negatesRunningTerm(
+  tokens: readonly ClauseToken[],
+  start: number,
+  index: number,
+): boolean {
+  const plain = (k: number): string => (k >= start ? tokens[k].plain : '');
+  if (INTENSIFIERS.has(tokens[index + 1]?.plain ?? '')) return false;
+  // "em vez de / ao invés de / no lugar de" only govern the next term.
+  const before = ARTICLES.has(plain(index - 1)) ? index - 2 : index - 1;
+  if (
+    SUBSTITUTIONS.has(
+      [plain(before - 2), plain(before - 1), plain(before)].join(' '),
+    )
+  )
+    return true;
+  if (
+    RUNNING_CONTEXT.has(plain(index - 1)) ||
+    RUNNING_CONTEXT.has(plain(index - 2)) ||
+    (['antes', 'depois'].includes(plain(index - 2)) &&
+      /^d[aeo]s?$/u.test(plain(index - 1)))
+  )
+    return false;
+  for (
+    let k = index - 1;
+    k >= start && index - k - 1 <= MAX_NEGATION_GAP;
+    k -= 1
+  ) {
+    const word = tokens[k];
+    if (GOVERNANCE_BREAK.has(word.raw)) return false;
+    const negator =
+      ['nao', 'nunca', 'sem', 'evite'].includes(word.plain) ||
+      (word.plain === 'nem' && tokens[k + 1]?.plain !== 'que') ||
+      (word.plain === 'de' && plain(k - 1) === 'nada');
+    if (!negator) continue;
+    if (
+      INVERTERS.has(word.plain) &&
+      [plain(k - 1), plain(k - 2)].some((w) => w === 'nao' || w === 'nunca')
+    )
+      return false;
+    if (
+      (word.plain === 'nao' || word.plain === 'nunca') &&
+      tokens.slice(k + 1, index).some((t) => INVERTERS.has(t.plain))
+    )
+      return false;
+    return true;
+  }
+  return false;
+}
+
+function withoutNegatedRunningV15(text: string): string {
+  const tokens: ClauseToken[] = [
+    ...text
+      .toLowerCase()
+      .normalize('NFC')
+      .matchAll(/[\p{L}\p{N}]+|[^\s\p{L}\p{N}]/gu),
+  ].map(([raw]) => ({
+    raw,
+    plain: raw.normalize('NFD').replace(/\p{Diacritic}/gu, ''),
+  }));
+  let start = 0;
+  return tokens
+    .filter((token, i) => {
+      if (CLAUSE_BREAK.has(token.plain)) start = i + 1;
+      return !(
+        RUNNING_TOKENS.has(token.plain) && negatesRunningTerm(tokens, start, i)
+      );
+    })
+    .map((token) => token.plain)
+    .join(' ');
+}
 
 function positiveExecutionText(text: string, revision = 14): string {
+  if (revision >= 15) return withoutNegatedRunningV15(text);
   const normalized = text
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
     .toLowerCase();
-  if (revision >= 15) return normalized.replace(NEGATED_RUNNING_V15, ' ');
   return normalized
     .split(/[.;!\n]/u)
     .filter((part) => !/^\s*(?:nao|evite|sem)\b/u.test(part))

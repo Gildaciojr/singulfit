@@ -890,6 +890,11 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       'Não usar corrida como progressão.',
       'Não propor corrida sem autorização explícita.',
       'Não realizar corrida; caminhe.',
+      // Battery 21/10 (1cb5d86): clause-level negations found in walking.
+      'Caminhe sem correr.',
+      'Alterne trechos leves, mantendo a técnica e sem virar uma passada de corrida.',
+      'Não transforme o bloco em uma passada de corrida',
+      'Favorece a aderência, sem inventar corrida ou exigir variação desnecessária.',
     ])('admits the legitimate negation %p', (text) => {
       expect(conflict(text)).toBe(false);
     });
@@ -913,6 +918,13 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       'Não reduzir o ritmo e depois incluir corrida.',
       'Não incluir aquecimento, introduzir corrida.',
       'Não usar fone durante a corrida.',
+      // A negation never reaches a coordinated new action.
+      'Sem dor e com trote leve.',
+      'Não corra hoje e corra amanhã.',
+      'Sem pressa ou trote no final.',
+      'Não deixe de correr.',
+      'Não pare de correr.',
+      'Não caminhe; corra.',
     ])('still rejects running prescribed in %p', (text) => {
       expect(conflict(text)).toBe(true);
     });
