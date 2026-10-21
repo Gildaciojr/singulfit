@@ -707,4 +707,59 @@ describe('Backend-owned weekly slots V15, no provider', () => {
     };
     expect(weeklyProgramRepairAllowed([unsafe])).toBe(false);
   });
+  // Battery 21/10: gym_knee rejected 18x INTENSITY_EXCESSIVE because the
+  // schema let RPE 6-7 / RIR 2 through a limited context the compiler refuses.
+  it('bounds effort in a limited context exactly like the compiler envelope', () => {
+    const f = weeklyProgramFixture('HOME');
+    // Only the activity under test carries an effort.
+    type Block = NonNullable<WorkoutWeeklyProgram['slots'][string]['warmup']>;
+    const calm = (b: Block): Block => ({
+      ...b,
+      activities: b.activities.map((a) => ({ ...a, effort: null })),
+    });
+    const neutral: WorkoutWeeklyProgram['slots'] = Object.fromEntries(
+      Object.entries(f.program.slots).map(([key, s]) => [
+        key,
+        {
+          ...s,
+          main: calm(s.main),
+          ...(s.warmup ? { warmup: calm(s.warmup) } : {}),
+          ...(s.cooldown ? { cooldown: calm(s.cooldown) } : {}),
+        },
+      ]),
+    );
+    const slot = neutral.session_1;
+    const warmup = slot.warmup;
+    if (!warmup) throw new Error('fixture warmup missing');
+    const [timed] = warmup.activities;
+    const withEffort = (effort: (typeof timed)['effort']) => ({
+      ...f.program,
+      slots: {
+        ...neutral,
+        session_1: {
+          ...slot,
+          warmup: { ...warmup, activities: [{ ...timed, effort }] },
+        },
+      },
+    });
+    const schemaFor = (context: typeof f.context) =>
+      resolveWeeklyProgramSchema(
+        workoutWeeklyProgramSchema(f.blueprint, context, f.strategy),
+      );
+    const limited = schemaFor({ ...f.context, safetySignals: ['ACUTE_PAIN'] });
+    const free = schemaFor(f.context);
+    for (const effort of [
+      { kind: 'RPE', value: 6 },
+      { kind: 'RIR', value: 3 },
+    ] as const) {
+      expect(draftSchemaIssue(withEffort(effort), limited)).not.toBeNull();
+      expect(draftSchemaIssue(withEffort(effort), free)).toBeNull();
+    }
+    for (const effort of [
+      { kind: 'RPE', value: 5 },
+      { kind: 'RIR', value: 4 },
+      null,
+    ] as const)
+      expect(draftSchemaIssue(withEffort(effort), limited)).toBeNull();
+  });
 });

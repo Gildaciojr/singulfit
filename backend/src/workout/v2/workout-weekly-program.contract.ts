@@ -333,6 +333,22 @@ export function workoutWeeklyProgramSchema(
   const beginner =
     strategy.experience.status !== 'NOT_SET' &&
     strategy.experience.value === 'BEGINNER';
+  // Same envelope the V14 compiler enforces (LIMITED_CONTEXT_EFFORT_EXCEEDS_ENVELOPE).
+  const limited =
+    context.safetySignals.length > 0 || context.movementConstraints.length > 0;
+  const limitedEffort: Schema = {
+    anyOf: [
+      obj({
+        kind: enumeration(['RPE']),
+        value: { type: 'number', minimum: 0, maximum: 5 },
+      }),
+      obj({
+        kind: enumeration(['RIR']),
+        value: { type: 'number', minimum: 4, maximum: 10 },
+      }),
+      { type: 'null' },
+    ],
+  };
   function activities(phase: WeeklyPhase): Schema {
     const candidates = activityChoices
       .filter((a) => {
@@ -393,6 +409,7 @@ export function workoutWeeklyProgramSchema(
         // Without evidence, a metric cannot be invented even by a repair.
         if (properties.load && !context.metricEvidence?.length)
           properties.load = { type: 'null' };
+        if (limited && properties.effort) properties.effort = limitedEffort;
         return properties;
       })
       .flatMap((properties) => publicIdentityVariants(properties));
