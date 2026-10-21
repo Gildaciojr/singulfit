@@ -52,6 +52,10 @@ const GOVERNANCE_BREAK: ReadonlySet<string> = new Set([
   'todavia',
   'exceto',
   'salvo',
+  // Purpose: "sem pressa para correr 1 minuto" still prescribes running.
+  'para',
+  'pra',
+  'até',
 ]);
 // "evite correr muito" / "não precisa correr rápido" still admit running.
 const INTENSIFIERS: ReadonlySet<string> = new Set([

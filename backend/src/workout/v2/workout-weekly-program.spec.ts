@@ -8,6 +8,7 @@ import {
   buildWorkoutWeeklyBlueprint,
   withWeeklyDurationProposal,
   workoutWeeklyProgramSchema,
+  workoutWeeklyModelRules,
   resolveWeeklyProgramSchema,
   PROGRESSION_CONDITION_DESCRIPTION,
   type WorkoutWeeklyProgram,
@@ -925,6 +926,11 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       'Não deixe de correr.',
       'Não pare de correr.',
       'Não caminhe; corra.',
+      // A negation never reaches a purpose clause ("para correr").
+      'Sem pressa para correr cinco minutos.',
+      'Sem dor pra correr no final.',
+      'Sem parar para trote leve.',
+      'Não use pausas longas até correr.',
     ])('still rejects running prescribed in %p', (text) => {
       expect(conflict(text)).toBe(true);
     });
@@ -1311,5 +1317,35 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       for (const raw of ['{', 'null', '[]', '{"slots":7,"title":3}'])
         expect(weeklyProgramRunningTextFindings(raw, f.strategy)).toEqual([]);
     });
+  });
+});
+
+// Battery 21/10: crossfit named an ENDURANCE "Corrida leve ou caminhada" with
+// mode WALK; gym_knee used a SQUAT leg press under KNEE_LOAD. Both are still
+// rejected by the validator; the model is only told the rule up front.
+describe('weekly model rules in the blueprint', () => {
+  const c = (code: 'KNEE_LOAD' | 'OVERHEAD' | 'SPINAL_LOAD' | 'IMPACT') => ({
+    code,
+    label: code,
+    status: 'CONFIRMED' as const,
+  });
+  it('always states the ENDURANCE name/mode rule', () => {
+    expect(workoutWeeklyModelRules([])).toEqual([
+      expect.stringContaining('ENDURANCE: o nome deve concordar com mode'),
+    ]);
+  });
+  it('states the validator rule of each active constraint only', () => {
+    const rules = workoutWeeklyModelRules([c('KNEE_LOAD'), c('IMPACT')]);
+    expect(rules).toHaveLength(2);
+    expect(rules[0]).toContain('movementPattern SQUAT');
+    expect(rules[0]).toContain('leg press');
+    expect(workoutWeeklyModelRules([c('OVERHEAD')])[0]).toContain('VERTICAL');
+    expect(workoutWeeklyModelRules([c('SPINAL_LOAD')])[0]).toContain('HINGE');
+  });
+  it('reaches the model through blueprint.facts without relaxing validation', () => {
+    const f = weeklyProgramFixture('HOME');
+    expect(f.blueprint.facts.rules).toEqual(
+      workoutWeeklyModelRules(f.context.movementConstraints),
+    );
   });
 });

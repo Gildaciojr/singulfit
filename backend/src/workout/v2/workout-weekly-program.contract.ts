@@ -126,6 +126,32 @@ export class WorkoutWeeklyFactsRequiredError extends Error {
   }
 }
 export type WeeklyPhase = 'warmup' | 'main' | 'cooldown';
+/** Mirrors the deterministic validator rules (KNEE_LOAD, OVERHEAD, SPINAL_LOAD,
+ * ENDURANCE name/mode) as plain statements in the model input. It never relaxes
+ * a validation: every rule is still enforced after generation. */
+export function workoutWeeklyModelRules(
+  constraints: WorkoutPlanningContext['movementConstraints'],
+): readonly string[] {
+  const codes = new Set(constraints.map((c) => c.code));
+  return Object.freeze([
+    ...(codes.has('KNEE_LOAD')
+      ? [
+          'KNEE_LOAD: nenhuma atividade pode ter movementPattern SQUAT (leg press, hack e agachamento em máquina também são SQUAT) nem nome com agachamento, lunge, salto ou corrida; use HINGE, PUSH, PULL, CORE ou MOBILITY.',
+        ]
+      : []),
+    ...(codes.has('OVERHEAD')
+      ? [
+          'OVERHEAD: sem desenvolvimento, overhead ou snatch no nome e sem PUSH com publicIdentity.plane VERTICAL.',
+        ]
+      : []),
+    ...(codes.has('SPINAL_LOAD')
+      ? [
+          'SPINAL_LOAD: sem levantamento terra/deadlift no nome e sem HINGE com BARBELL, DUMBBELL ou KETTLEBELL.',
+        ]
+      : []),
+    'ENDURANCE: o nome deve concordar com mode (WALK só caminhada, nunca corrida ou trote; RUN corrida; CYCLE bicicleta); nunca escreva dois modos no nome, como "corrida ou caminhada".',
+  ]);
+}
 export interface WorkoutWeeklyBlueprint {
   readonly version: 15;
   readonly modality: WorkoutPlanningStrategy['modality'];
@@ -140,6 +166,8 @@ export interface WorkoutWeeklyBlueprint {
     safetySignals: WorkoutPlanningContext['safetySignals'];
     currentRunningDistanceKm: WorkoutPlanningContext['training']['currentRunningDistanceKm'];
     targetDistanceKm: WorkoutPlanningContext['training']['targetDistanceKm'];
+    /** Backend-owned validator rules, stated so the model avoids them. Optional: archived blueprints predate it. */
+    readonly rules?: readonly string[];
   }>;
   readonly slots: readonly {
     readonly key: string;
@@ -255,6 +283,7 @@ export function buildWorkoutWeeklyBlueprint(
       safetySignals: context.safetySignals,
       currentRunningDistanceKm: context.training.currentRunningDistanceKm,
       targetDistanceKm: context.training.targetDistanceKm,
+      rules: workoutWeeklyModelRules(context.movementConstraints),
     }),
     slots: Object.freeze(
       Array.from({ length: targeted ? 1 : strategy.sessionCount }, (_, i) =>
