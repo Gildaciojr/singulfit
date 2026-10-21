@@ -1332,11 +1332,12 @@ describe('weekly model rules in the blueprint', () => {
   it('always states the ENDURANCE name/mode rule', () => {
     expect(workoutWeeklyModelRules([])).toEqual([
       expect.stringContaining('ENDURANCE: o nome deve concordar com mode'),
+      expect.stringContaining('weeklyRationale até 350 caracteres'),
     ]);
   });
   it('states the validator rule of each active constraint only', () => {
     const rules = workoutWeeklyModelRules([c('KNEE_LOAD'), c('IMPACT')]);
-    expect(rules).toHaveLength(2);
+    expect(rules).toHaveLength(3);
     expect(rules[0]).toContain('movementPattern SQUAT');
     expect(rules[0]).toContain('leg press');
     expect(workoutWeeklyModelRules([c('OVERHEAD')])[0]).toContain('VERTICAL');
@@ -1347,5 +1348,25 @@ describe('weekly model rules in the blueprint', () => {
     expect(f.blueprint.facts.rules).toEqual(
       workoutWeeklyModelRules(f.context.movementConstraints),
     );
+  });
+  it('compiles a durable blueprint frozen without or with stale facts.rules, never a changed fact', () => {
+    const f = weeklyProgramFixture('HOME');
+    const { rules: omitted, ...facts } = f.blueprint.facts;
+    void omitted;
+    const archived = { ...f.blueprint, facts };
+    const stale = {
+      ...f.blueprint,
+      facts: { ...f.blueprint.facts, rules: ['texto de uma versão antiga'] },
+    };
+    const run = (blueprint: typeof f.blueprint) => () =>
+      compileWorkoutWeeklyProgram(
+        JSON.stringify(f.program),
+        f.context,
+        f.strategy,
+        blueprint,
+      );
+    expect(run(archived)).not.toThrow();
+    expect(run(stale)).not.toThrow();
+    expect(run({ ...f.blueprint, objective: 'ALTERADO' })).toThrow();
   });
 });

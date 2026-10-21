@@ -150,6 +150,7 @@ export function workoutWeeklyModelRules(
         ]
       : []),
     'ENDURANCE: o nome deve concordar com mode (WALK só caminhada, nunca corrida ou trote; RUN corrida; CYCLE bicicleta); nunca escreva dois modos no nome, como "corrida ou caminhada".',
+    'Textos públicos: escreva frases completas; weeklyRationale até 350 caracteres e rationale e recovery até 250 (acima de 500 o texto é cortado no meio da frase e chega assim ao cliente).',
   ]);
 }
 export interface WorkoutWeeklyBlueprint {

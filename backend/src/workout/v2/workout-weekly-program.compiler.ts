@@ -202,6 +202,15 @@ export function weeklyProgramRunningTextFindings(
     return term ? [{ field, term, excerpt: text.slice(0, 240) }] : [];
   });
 }
+/** `facts.rules` is advisory text for the model, never authorization or
+ * evidence. A durable blueprint frozen before it existed (or before its wording
+ * changed) must still compile after a deploy, so it is excluded from the
+ * freshness comparison; every other fact is still compared strictly. */
+function withoutModelRules(blueprint: WorkoutWeeklyBlueprint): unknown {
+  const { rules: omitted, ...facts } = blueprint.facts;
+  void omitted;
+  return { ...blueprint, facts };
+}
 export function compileWorkoutWeeklyProgram(
   text: string,
   context: WorkoutPlanningContext,
@@ -215,9 +224,11 @@ export function compileWorkoutWeeklyProgram(
   // Never trust a model-supplied or caller-stale blueprint.
   if (
     !isDeepStrictEqual(
-      structuredClone(blueprint),
+      structuredClone(withoutModelRules(blueprint)),
       structuredClone(
-        buildWorkoutWeeklyBlueprint(context, strategy, requestText),
+        withoutModelRules(
+          buildWorkoutWeeklyBlueprint(context, strategy, requestText),
+        ),
       ),
     )
   )
