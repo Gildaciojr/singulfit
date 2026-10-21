@@ -6,7 +6,10 @@ import {
   knownDatum,
   unknownDatum,
 } from '../../conversation/tests/conversation-routing.fixtures';
-import { WorkoutPlanningEngineV2Service } from './workout-planning-engine-v2.service';
+import {
+  WorkoutPlanningEngineV2Service,
+  WorkoutPostGenerationValidationError,
+} from './workout-planning-engine-v2.service';
 import { WorkoutArtifactResolverService } from './workout-artifact-resolver.service';
 import { WorkoutPlanningContextBuilder } from './workout-planning-context.builder';
 import { WorkoutPlanningReadinessService } from './workout-planning-readiness.service';
@@ -35,6 +38,8 @@ async function sarayLike(
     weeklyFrequency?: number;
     authorized?: boolean;
     noDays?: boolean;
+    fallback?: boolean;
+    firstRunRejects?: Error;
   } = {},
 ) {
   const base = routingSnapshot();
@@ -75,27 +80,38 @@ async function sarayLike(
       } as never,
     )
   ).generationInput;
-  const createStandaloneJob = jest.fn().mockResolvedValue({
-    id: 'job',
-    promptVersionId: 'p',
-    promptVersion: {
-      name: String(WORKOUT_PLANNING_V2_PROMPT.name),
-      version: Number(WORKOUT_PLANNING_V2_PROMPT.version),
-      prompt: WORKOUT_PLANNING_V2_PROMPT.instructions,
-    },
-    status: AIJobStatus.PENDING,
-    result: null,
-    leaseExpiresAt: null,
-  });
+  const createStandaloneJob = jest
+    .fn()
+    .mockImplementation((args: { promptName: string }) => {
+      const def =
+        args.promptName === WORKOUT_PLANNING_V2_PROMPT_V12.name
+          ? WORKOUT_PLANNING_V2_PROMPT_V12
+          : WORKOUT_PLANNING_V2_PROMPT;
+      return Promise.resolve({
+        id: 'job',
+        promptVersionId: 'p',
+        promptVersion: {
+          name: String(def.name),
+          version: Number(def.version),
+          prompt: def.instructions,
+        },
+        status: AIJobStatus.PENDING,
+        result: null,
+        leaseExpiresAt: null,
+      });
+    });
   const runTextJob = jest
     .fn()
     .mockRejectedValue(new Error('PROVIDER_NOT_CALLED_IN_TEST'));
+  if (overrides.firstRunRejects)
+    runTextJob.mockRejectedValueOnce(overrides.firstRunRejects);
   const ai = {
     findWorkoutOperation: jest.fn().mockResolvedValue(null),
     createStandaloneJob,
     runTextJob,
     failJob: jest.fn(),
   } as unknown as AIService;
+  const failJob = (ai as unknown as { failJob: jest.Mock }).failJob;
   const engine = new WorkoutPlanningEngineV2Service(
     new WorkoutArtifactResolverService(),
     new WorkoutPlanningReadinessService(),
@@ -108,6 +124,7 @@ async function sarayLike(
     {
       ensureActive: jest.fn().mockResolvedValue(undefined),
       isV15Authorized: () => overrides.authorized !== false,
+      isV12FallbackEnabled: () => overrides.fallback === true,
     } as unknown as WorkoutPromptActivationService,
   );
   return {
@@ -115,6 +132,7 @@ async function sarayLike(
     input,
     createStandaloneJob,
     runTextJob,
+    failJob,
   };
 }
 
@@ -210,5 +228,64 @@ describe('P0 Saray 19/10: V15 weekly facts before AIJob', () => {
     );
     expect(payloadOf(s.runTextJob).match(/"maximumSeconds":/g)?.length).toBe(3);
     expect(payloadOf(s.runTextJob)).toContain('CONSERVATIVE_DEFAULT');
+  });
+
+  describe('V15 rejection fallback to V12', () => {
+    const rejection = () =>
+      new WorkoutPostGenerationValidationError({
+        status: 'REJECTED',
+        issues: [
+          {
+            code: 'INVALID_PARAMETER',
+            path: 'session_1.main',
+            category: 'PRESCRIPTION',
+            reason: 'DOSE_EXCEEDS_AUTHORED_BUDGET',
+          },
+        ],
+      } as never);
+    it('stays off by default: the V15 rejection reaches the caller, one job only', async () => {
+      const s = await sarayLike(MESSAGES[1], 'fb-off', {
+        firstRunRejects: rejection(),
+      });
+      await expect(s.engine.generateCandidate(s.input)).rejects.toBeInstanceOf(
+        WorkoutPostGenerationValidationError,
+      );
+      expect(s.createStandaloneJob).toHaveBeenCalledTimes(1);
+    });
+    it('when enabled, retries a rejected NEW V15 operation once on V12 after failing the V15 job', async () => {
+      const s = await sarayLike(MESSAGES[1], 'fb-on', {
+        fallback: true,
+        firstRunRejects: rejection(),
+      });
+      await expect(s.engine.generateCandidate(s.input)).rejects.toThrow(
+        'PROVIDER_NOT_CALLED_IN_TEST',
+      );
+      expect(
+        s.createStandaloneJob.mock.calls.map(
+          (c: [{ promptName: string }]) => c[0].promptName,
+        ),
+      ).toEqual([
+        WORKOUT_PLANNING_V2_PROMPT.name,
+        WORKOUT_PLANNING_V2_PROMPT_V12.name,
+      ]);
+      expect(s.failJob.mock.calls.length).toBeGreaterThanOrEqual(1);
+      expect(s.runTextJob).toHaveBeenCalledTimes(2);
+    });
+    it('never falls back on a non-validation error or for users already on V12', async () => {
+      const a = await sarayLike(MESSAGES[1], 'fb-infra', { fallback: true });
+      await expect(a.engine.generateCandidate(a.input)).rejects.toThrow(
+        'PROVIDER_NOT_CALLED_IN_TEST',
+      );
+      expect(a.createStandaloneJob).toHaveBeenCalledTimes(1);
+      const b = await sarayLike(MESSAGES[1], 'fb-v12', {
+        fallback: true,
+        authorized: false,
+        firstRunRejects: rejection(),
+      });
+      await expect(b.engine.generateCandidate(b.input)).rejects.toBeInstanceOf(
+        WorkoutPostGenerationValidationError,
+      );
+      expect(b.createStandaloneJob).toHaveBeenCalledTimes(1);
+    });
   });
 });

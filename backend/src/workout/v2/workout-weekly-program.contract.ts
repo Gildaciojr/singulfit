@@ -149,7 +149,13 @@ export function workoutWeeklyModelRules(
           'SPINAL_LOAD: sem levantamento terra/deadlift no nome e sem HINGE com BARBELL, DUMBBELL ou KETTLEBELL.',
         ]
       : []),
+    ...(constraints.length > 0
+      ? [
+          'Esforço com restrição: use RIR entre 4 e 6 (ou RPE até 5), nunca acima de RIR 6; RIR 10 não tem estímulo útil. Ajuste carga e repetições para que a série seja realmente trabalhada dentro desse intervalo.',
+        ]
+      : []),
     'ENDURANCE: o nome deve concordar com mode (WALK só caminhada, nunca corrida ou trote; RUN corrida; CYCLE bicicleta); nunca escreva dois modos no nome, como "corrida ou caminhada".',
+    'Orçamento de tempo: em cada bloco, a soma de seconds das atividades (multiplicada por rounds quando format=ROUNDS, pois seconds é por rodada) deve ser menor ou igual a budgetSeconds do bloco; corrida ou caminhada contínua usa format SEQUENTIAL com seconds menor ou igual a budgetSeconds, e a soma dos blocos da sessão não passa de maximumSeconds.',
     'Textos públicos: escreva frases completas; weeklyRationale até 350 caracteres e rationale e recovery até 250 (acima de 500 o texto é cortado no meio da frase e chega assim ao cliente).',
   ]);
 }

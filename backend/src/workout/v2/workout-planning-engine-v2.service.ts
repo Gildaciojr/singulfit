@@ -193,6 +193,54 @@ export class WorkoutPlanningEngineV2Service {
       readonly pollWindowMs?: number;
     },
   ): Promise<WorkoutPlanningGenerationResult> {
+    const probe = { newV15: false };
+    try {
+      return await this.generateCandidateOnce(
+        input,
+        preflightPrepared,
+        continuation,
+        probe,
+        false,
+      );
+    } catch (error: unknown) {
+      // Only a NEW V15 operation whose draft was rejected may fall back. The
+      // failed V15 job already reversed its usage, and V12 runs under its own
+      // operation key, validator and safety gates. Off unless explicitly enabled.
+      if (
+        !probe.newV15 ||
+        this.promptActivation.isV12FallbackEnabled?.() !== true ||
+        !(
+          error instanceof WorkoutPostGenerationValidationError ||
+          error instanceof WorkoutDraftCompilationError
+        )
+      )
+        throw error;
+      this.logger.warn({
+        event: 'WORKOUT_V15_FALLBACK_TO_V12',
+        issues: error.validation.issues.map((i) => i.code).slice(0, 12),
+      });
+      return this.generateCandidateOnce(
+        input,
+        preflightPrepared,
+        continuation,
+        { newV15: false },
+        true,
+      );
+    }
+  }
+
+  private async generateCandidateOnce(
+    input: GenerateWorkoutPlanV2Input,
+    preflightPrepared: PreparedWorkoutPlanningV2 | undefined,
+    continuation:
+      | {
+          readonly applicationInput: WorkoutApplicationExecutionInputV2;
+          readonly pollWindowMs?: number;
+        }
+      | undefined,
+    probe: { newV15: boolean },
+    forceV12: boolean,
+  ): Promise<WorkoutPlanningGenerationResult> {
     if (
       preflightPrepared &&
       this.preparedInputs.get(input) !== preflightPrepared
@@ -373,6 +421,7 @@ export class WorkoutPlanningEngineV2Service {
         ? await this.aiService.findWorkoutOperation(input.userId, v15Key)
         : null;
     const newDefinition =
+      !forceV12 &&
       this.promptActivation.isV15Authorized?.(input.userId) === true
         ? WORKOUT_PLANNING_V2_PROMPT
         : WORKOUT_PLANNING_V2_PROMPT_V12;
@@ -391,6 +440,9 @@ export class WorkoutPlanningEngineV2Service {
                 : legacy
                   ? WORKOUT_PLANNING_V2_PROMPT_V9
                   : newDefinition;
+    probe.newV15 =
+      !v15 && !v14 && !v13 && !v12 && !v11 && !v10 && !legacy &&
+      definition.version >= 15;
     // Never activate V15 while replaying historical operations. New jobs use
     // the active prompt belonging to their selected, version-specific name.
     if (!v15 && !v14 && !v13 && !v12 && !v11 && !v10 && !legacy)

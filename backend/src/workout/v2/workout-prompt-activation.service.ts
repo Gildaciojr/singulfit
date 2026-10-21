@@ -38,6 +38,11 @@ export class WorkoutPromptActivationService {
     );
   }
 
+  /** Off unless WORKOUT_V15_FALLBACK_TO_V12 is exactly 'true'. */
+  isV12FallbackEnabled(): boolean {
+    return this.config?.get<string>('WORKOUT_V15_FALLBACK_TO_V12') === 'true';
+  }
+
   /** Prompt names are versioned; each name has its own active revision. */
   async ensureActive(
     definition:
