@@ -295,6 +295,31 @@ const enumeration = (values: readonly string[]): Schema => ({
 function objectProperties(schema: Schema): Record<string, Schema> {
   return schema.properties as Record<string, Schema>;
 }
+/**
+ * The V2 validator requires publicIdentity on every non-ENDURANCE activity,
+ * except executable TIMED locomotion. Mirror that here so the provider
+ * cannot return a null identity the validator would reject.
+ */
+function publicIdentityVariants(properties: Record<string, Schema>): Schema[] {
+  const kind = (properties.kind.enum as string[])[0];
+  if (kind === 'ENDURANCE') return [obj(properties)];
+  const identity = (properties.publicIdentity.anyOf as Schema[]).find(
+    (branch) => branch.type !== 'null',
+  );
+  if (!identity) return [obj(properties)];
+  if (kind !== 'TIMED') return [obj({ ...properties, publicIdentity: identity })];
+  const patterns = properties.movementPattern.enum as string[];
+  return [
+    obj({ ...properties, movementPattern: enumeration(['LOCOMOTION']) }),
+    obj({
+      ...properties,
+      movementPattern: enumeration(
+        patterns.filter((pattern) => pattern !== 'LOCOMOTION'),
+      ),
+      publicIdentity: identity,
+    }),
+  ];
+}
 // Read immutable V14 definitions, never mutate or reinterpret a V14 response.
 const root = objectProperties(WORKOUT_DRAFT_V14_SCHEMA.schema);
 const session = objectProperties(root.sessions.items as Schema);
@@ -368,8 +393,9 @@ export function workoutWeeklyProgramSchema(
         // Without evidence, a metric cannot be invented even by a repair.
         if (properties.load && !context.metricEvidence?.length)
           properties.load = { type: 'null' };
-        return obj(properties);
-      });
+        return properties;
+      })
+      .flatMap((properties) => publicIdentityVariants(properties));
     const bounded =
       blueprint.modality === 'RUNNING' && phase === 'main'
         ? candidates.flatMap((candidate) => {

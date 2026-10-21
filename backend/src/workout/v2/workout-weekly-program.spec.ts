@@ -626,4 +626,85 @@ describe('Backend-owned weekly slots V15, no provider', () => {
       draftSchemaIssue(missingDose, resolveWeeklyProgramSchema(schema)),
     ).not.toBeNull();
   });
+  // Battery 21/10: gym_hypertrophy rejected with PUBLIC_IDENTITY_REQUIRED and
+  // no repair, because the schema allowed a null identity the validator refuses.
+  it('requires publicIdentity wherever the validator does and lets the repair fix it', () => {
+    const f = weeklyProgramFixture('HOME'),
+      schema = resolveWeeklyProgramSchema(
+        workoutWeeklyProgramSchema(f.blueprint, f.context, f.strategy),
+      );
+    const slot = f.program.slots.session_1;
+    const warmup = slot.warmup;
+    if (!warmup) throw new Error('fixture warmup missing');
+    const withWarmup = (activity: (typeof warmup.activities)[number]) => ({
+      ...f.program,
+      slots: {
+        ...f.program.slots,
+        session_1: {
+          ...slot,
+          warmup: { ...warmup, activities: [activity] },
+        },
+      },
+    });
+    const [timed] = warmup.activities;
+    const [resistance] = slot.main.activities;
+    expect(draftSchemaIssue(f.program, schema)).toBeNull();
+    // Executable TIMED locomotion keeps the validator exemption.
+    expect(
+      draftSchemaIssue(withWarmup({ ...timed, publicIdentity: null }), schema),
+    ).toBeNull();
+    expect(
+      draftSchemaIssue(
+        withWarmup({
+          ...timed,
+          movementPattern: 'MOBILITY',
+          publicIdentity: null,
+        }),
+        schema,
+      ),
+    ).not.toBeNull();
+    expect(
+      draftSchemaIssue(
+        withWarmup({ ...timed, movementPattern: 'MOBILITY' }),
+        schema,
+      ),
+    ).toBeNull();
+    expect(
+      draftSchemaIssue(
+        {
+          ...f.program,
+          slots: {
+            ...f.program.slots,
+            session_1: {
+              ...slot,
+              main: {
+                ...slot.main,
+                activities: [{ ...resistance, publicIdentity: null }],
+              },
+            },
+          },
+        },
+        schema,
+      ),
+    ).not.toBeNull();
+    for (const code of [
+      'PUBLIC_IDENTITY_REQUIRED',
+      'PUBLIC_IDENTITY_INCOMPLETE',
+    ] as const) {
+      const issue: WorkoutPlanValidationIssue = {
+        code,
+        severity: 'ERROR',
+        path: 'activity',
+      };
+      expect(classifyWeeklyFailure(issue)).toBe('STRUCTURE');
+      expect(weeklyProgramRepairAllowed([issue])).toBe(true);
+    }
+    // Safety findings without a category stay non-repairable.
+    const unsafe: WorkoutPlanValidationIssue = {
+      code: 'INTENSITY_EXCESSIVE',
+      severity: 'ERROR',
+      path: 'activity',
+    };
+    expect(weeklyProgramRepairAllowed([unsafe])).toBe(false);
+  });
 });

@@ -416,6 +416,13 @@ export function classifyWeeklyFailure(
     ].includes(i.code)
   )
     return 'UNSAFE';
+  // Validator issues carry no category; a missing public identity is a
+  // representation gap the bounded repair may fill, never a safety finding.
+  if (
+    i.code === 'PUBLIC_IDENTITY_REQUIRED' ||
+    i.code === 'PUBLIC_IDENTITY_INCOMPLETE'
+  )
+    return 'STRUCTURE';
   if (i.reason === 'UNCONFIRMED_HOME_SUPPORT') return 'TECHNICAL_DECISION'; // replace proposal, never add evidence/authorization
   // A new proposal may replace unavailable equipment with an ALREADY
   // authorized alternative. This does not establish equipment ownership.
