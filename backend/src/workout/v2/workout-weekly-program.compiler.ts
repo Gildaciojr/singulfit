@@ -423,6 +423,16 @@ export function classifyWeeklyFailure(
     i.code === 'PUBLIC_IDENTITY_INCOMPLETE'
   )
     return 'STRUCTURE';
+  // Uncategorized validator text findings: a wording that names unauthorized
+  // equipment or running in a WALKING plan. One repair may only REPLACE the
+  // proposal; the repaired program is recompiled and fully revalidated, so
+  // authorization and modality rules are never widened.
+  if (
+    i.category === undefined &&
+    (i.code === 'UNAUTHORIZED_EQUIPMENT_REFERENCE' ||
+      i.code === 'MODALITY_ACTIVITY_CONFLICT')
+  )
+    return 'TECHNICAL_DECISION';
   if (i.reason === 'UNCONFIRMED_HOME_SUPPORT') return 'TECHNICAL_DECISION'; // replace proposal, never add evidence/authorization
   // A new proposal may replace unavailable equipment with an ALREADY
   // authorized alternative. This does not establish equipment ownership.

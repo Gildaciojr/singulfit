@@ -707,6 +707,40 @@ describe('Backend-owned weekly slots V15, no provider', () => {
     };
     expect(weeklyProgramRepairAllowed([unsafe])).toBe(false);
   });
+  // Battery 21/10 rerun: walking (MODALITY_ACTIVITY_CONFLICT) and crossfit
+  // (UNAUTHORIZED_EQUIPMENT_REFERENCE) came from the validator without a
+  // category, were classified UNSAFE and never reached the bounded repair.
+  it('lets one repair replace uncategorized equipment/modality wording, never safety', () => {
+    for (const code of [
+      'UNAUTHORIZED_EQUIPMENT_REFERENCE',
+      'MODALITY_ACTIVITY_CONFLICT',
+    ] as const) {
+      const issue: WorkoutPlanValidationIssue = {
+        code,
+        severity: 'ERROR',
+        path: 's_1_b_2_a_1',
+      };
+      expect(classifyWeeklyFailure(issue)).toBe('TECHNICAL_DECISION');
+      expect(weeklyProgramRepairAllowed([issue])).toBe(true);
+      // Mixed with a real safety finding the whole set stays non-repairable.
+      expect(
+        weeklyProgramRepairAllowed([
+          issue,
+          { code: 'LIMITATION_CONFLICT', severity: 'ERROR', path: 'x' },
+        ]),
+      ).toBe(false);
+    }
+    // Categorized variants keep their existing classification.
+    expect(
+      classifyWeeklyFailure({
+        code: 'UNAUTHORIZED_EQUIPMENT_REFERENCE',
+        severity: 'ERROR',
+        path: 'x',
+        category: 'EVIDENCE',
+        reason: 'OTHER',
+      }),
+    ).toBe('MISSING_EVIDENCE');
+  });
   // Battery 21/10: gym_knee rejected 18x INTENSITY_EXCESSIVE because the
   // schema let RPE 6-7 / RIR 2 through a limited context the compiler refuses.
   it('bounds effort in a limited context exactly like the compiler envelope', () => {
