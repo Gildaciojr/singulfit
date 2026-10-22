@@ -13,6 +13,10 @@ import {
 } from '../../automation/coach-proactive.contract';
 import { ConversationRuntimeOperationalConfigService } from './conversation-runtime-operational-config.service';
 import {
+  CONTINUATION_SEMANTIC_RECEIPT,
+  continuationReceiptKey,
+} from './continuation-semantic-receipt';
+import {
   continuation,
   continuationJson,
   parseContinuation,
@@ -62,10 +66,14 @@ export class ConversationContinuationStore {
     if (!this.enabled(userId)) return null;
     const source = await this.source(userId, messageId, type);
     if (!source) return null;
-    const idempotencyKey = `${userId}:CONTINUATION_SEMANTICS:${source.conversationId}:${messageId}:${type}`;
+    const idempotencyKey = continuationReceiptKey(
+      userId,
+      source.conversationId,
+      messageId,
+      type,
+    );
     const identity = {
-      eventType: 'CONTINUATION_SEMANTIC_RECEIPT',
-      aggregateType: 'CONTINUATION_MESSAGE',
+      ...CONTINUATION_SEMANTIC_RECEIPT,
       aggregateId: idempotencyKey,
     };
     const token = randomUUID();

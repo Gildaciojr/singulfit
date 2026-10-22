@@ -14,6 +14,8 @@ import {
   CoachProfileValueStatus,
   type NutritionArtifactType,
 } from '@prisma/client';
+import { interpretedWorkoutAuthorization } from '../conversation/runtime/continuation-semantic-receipt';
+import { scheduleWorkoutGenerationAck } from './workout-generation-acknowledgement';
 import { runningPlanningGate } from './running-planning-gate.policy';
 import type { WorkoutModalityResolution } from '../workout/v2/workout-modality-resolution.service';
 import { performance } from 'node:perf_hooks';
@@ -344,6 +346,12 @@ export class CoachPlanningExecutionService {
       pendingExecutionClaimToken = executionClaim.claimToken;
     }
 
+    await this.acknowledgeWorkoutGeneration(
+      userId,
+      routeSelection,
+      preparation,
+      runtime,
+    );
     const legacyStartedAt = performance.now();
     let legacySucceeded = true;
     let dispatch: CoachPlanningDispatchResult;
@@ -1241,10 +1249,23 @@ export class CoachPlanningExecutionService {
         !original ||
         original.timestamp > inbound.timestamp ||
         original.content !== runtime.currentMessage ||
-        requiresSafetyResponse(original.content) ||
-        !isWorkoutEffectAuthorized(original.content)
+        requiresSafetyResponse(original.content)
       )
         return false;
+      // D3: an original request authorized by its own durable interpretation
+      // stays authorized on resume; otherwise the deterministic rule applies.
+      if (!isWorkoutEffectAuthorized(original.content)) {
+        const interpreted = await interpretedWorkoutAuthorization(this.prisma, {
+          userId,
+          conversationId: runtime.conversationId,
+          messageId: runtime.originalRequestMessageId,
+        });
+        if (
+          !interpreted ||
+          !isWorkoutEffectAuthorized(original.content, interpreted)
+        )
+          return false;
+      }
       const token = createHash('sha256')
         .update(runtime.messageId.trim())
         .digest('hex');
@@ -1398,6 +1419,43 @@ export class CoachPlanningExecutionService {
       referenceDate: runtime.referenceDate,
       declaredOutcome: preparation.goalResolution.declaredOutcome,
     });
+  }
+
+  /** B2: the customer hears back before a generation that can take minutes. */
+  private async acknowledgeWorkoutGeneration(
+    userId: string,
+    routeSelection: PlanningExecutionRouteSelection,
+    preparation: PreparedV2PlanningContext | null,
+    runtime: CoachPlanningRuntimeContext | undefined,
+  ): Promise<void> {
+    if (
+      !this.prisma ||
+      !runtime ||
+      routeSelection.workout !== 'V2' ||
+      !preparation?.workoutGenerationInput ||
+      !preparation.workoutProfileId ||
+      !canGenerateWorkout(preparation.decision, preparation.workoutMutationReady)
+    )
+      return;
+    try {
+      await scheduleWorkoutGenerationAck(this.prisma, {
+        userId,
+        conversationId: runtime.conversationId,
+        messageId: runtime.messageId,
+        effect:
+          preparation.decision.goal === CONVERSATION_GOAL.UPDATE_WORKOUT_PLAN
+            ? 'UPDATE'
+            : 'GENERATE',
+        at: new Date(),
+      });
+    } catch (error: unknown) {
+      // The acknowledgement never blocks or fails the generation itself.
+      this.logger.warn({
+        event: 'WORKOUT_GENERATION_ACK_FAILED',
+        correlationId: runtime.correlationId,
+        reason: error instanceof Error ? error.name : 'UNKNOWN',
+      });
+    }
   }
 
   private suppressedPendingResult(

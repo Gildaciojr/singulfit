@@ -365,8 +365,12 @@ export class ProfileAnswerRecognizerService {
           ['GENERAL_FITNESS', /funcional|condicionamento geral/],
         ]);
       case CoachProfileAcquisitionField.TRAINING_EXPERIENCE:
-        return this.first(normalized, [
-          ['BEGINNER', /iniciante|comecando|nunca treinei/],
+        // "nunca treinei" is itself the answer; any other negated clause
+        // ("não sou iniciante") never becomes the level it denies.
+        if (/\bnunca (?:treinei|fiz academia|malhei)\b/u.test(normalized))
+          return 'BEGINNER';
+        return this.first(this.affirmedText(normalized), [
+          ['BEGINNER', /iniciante|comecando/],
           ['INTERMEDIATE', /intermediari/],
           ['ADVANCED', /avancad/],
         ]);
@@ -569,7 +573,7 @@ export class ProfileAnswerRecognizerService {
     return options.find((option) => option[1].test(value))?.[0];
   }
 
-  private integer(value: string, unit = 'minutos?'): number | undefined {
+  private integer(value: string, unit = 'min(?:utos?)?'): number | undefined {
     const words: Readonly<Record<string, number>> = {
       uma: 1,
       um: 1,
@@ -583,14 +587,14 @@ export class ProfileAnswerRecognizerService {
       oito: 8,
     };
     const pattern = new RegExp(
-      '^(?:(?:eu )?(?:treino|consigo treinar|sao|faco|como) )?(-?\\d+|uma|um|duas|dois|tres|quatro|cinco|seis|sete|oito)(?: ' +
+      '^(?:(?:eu )?(?:treino|treinar|consigo(?: treinar)?|posso(?: treinar)?|da pra(?: treinar)?|da para(?: treinar)?|sao|faco|como) )?(-?\\d+|uma|um|duas|dois|tres|quatro|cinco|seis|sete|oito)(?: ' +
         unit +
         ')?$',
       'u',
     );
     const match = pattern.exec(
       value
-        .replace(/^(?:umas|uns|cerca de|aproximadamente) /u, '')
+        .replace(/^(?:umas|uns|cerca de|aproximadamente|mais ou menos) /u, '')
         .replace(/^(\d+)\s*x$/u, '$1'),
     );
     if (!match) return undefined;
@@ -637,20 +641,39 @@ export class ProfileAnswerRecognizerService {
   }
 
   private duration(value: string): number | undefined {
-    const duration = value.replace(
-      /^(?:mais ou menos|uns?|cerca de|aproximadamente) /u,
-      '',
-    );
-    const hours =
-      /^(?:(?:sao|tenho) )?(\d+(?:[.,]\d+)?|uma|um)\s*(?:hora|horas|h)$/u.exec(
+    const duration = value
+      .replace(
+        /^(?:eu )?(?:tenho|consigo|posso|da pra|da para|seria|sao)\s+/u,
+        '',
+      )
+      .replace(
+        /^(?:mais ou menos|uns|umas|cerca de|aproximadamente|por volta de)\s+/u,
+        '',
+      )
+      .replace(/^(?:uns|umas)\s+/u, '')
+      .trim();
+    if (/^meia hora$/u.test(duration)) return 30;
+    const words: Readonly<Record<string, number>> = {
+      uma: 1,
+      um: 1,
+      duas: 2,
+      dois: 2,
+    };
+    const hoursAndMinutes =
+      /^(\d+|uma|um|duas|dois)\s*(?:h|hora|horas)(?:\s*(?:e\s*)?(\d{1,2})(?:\s*min(?:utos?)?)?|\s+e\s+meia)?$/u.exec(
         duration,
       );
-    if (hours)
-      return Math.round(
-        (hours[1] === 'uma' || hours[1] === 'um'
-          ? 1
-          : Number(hours[1].replace(',', '.'))) * 60,
-      );
+    if (hoursAndMinutes) {
+      const hours = words[hoursAndMinutes[1]] ?? Number(hoursAndMinutes[1]);
+      const minutes = hoursAndMinutes[2]
+        ? Number(hoursAndMinutes[2])
+        : /\be meia$/u.test(duration)
+          ? 30
+          : 0;
+      return minutes < 60 ? hours * 60 + minutes : undefined;
+    }
+    const hours = /^(\d+(?:[.,]\d+)?)\s*(?:hora|horas|h)$/u.exec(duration);
+    if (hours) return Math.round(Number(hours[1].replace(',', '.')) * 60);
     return this.integer(duration);
   }
 
@@ -680,7 +703,6 @@ export class ProfileAnswerRecognizerService {
       const baseline = workoutEquipmentBaseline('FULL_GYM');
       return baseline?.status === 'INFERRED' ? baseline.value : undefined;
     }
-    const matches: string[] = [];
     const options: readonly (readonly [string, RegExp])[] = [
       ['DUMBBELL', /halter/],
       ['RESISTANCE_BAND', /elastic|faixa/],
@@ -695,35 +717,104 @@ export class ProfileAnswerRecognizerService {
       ['ROW_ERGOMETER', /remo/],
       ['BODYWEIGHT', /peso do corpo/],
     ];
-    for (const [code, pattern] of options) {
-      if (pattern.test(value)) matches.push(code);
-    }
-    return matches.length > 0
-      ? Object.freeze([...new Set(matches)].sort())
-      : undefined;
+    // "não tenho halteres, só elástico": a negated clause removes, never adds.
+    const { affirmed, denied } = this.polarMentions(value, (clause) =>
+      options.filter(([, pattern]) => pattern.test(clause)).map(([code]) => code),
+    );
+    const matches = [...affirmed].filter((code) => !denied.has(code));
+    return matches.length > 0 ? Object.freeze([...matches].sort()) : undefined;
   }
 
   private weekdays(value: string): readonly string[] | undefined {
-    const matches: string[] = [];
-    const options: readonly (readonly [string, RegExp])[] = [
-      ['MONDAY', /segunda/],
-      ['TUESDAY', /terca/],
-      ['WEDNESDAY', /quarta/],
-      ['THURSDAY', /quinta/],
-      ['FRIDAY', /sexta/],
-      ['SATURDAY', /sabado/],
-      ['SUNDAY', /domingo/],
-    ];
-    for (const [code, pattern] of options) {
-      if (pattern.test(value)) matches.push(code);
-    }
-    return matches.length > 0 ? Object.freeze(matches) : undefined;
+    const order = [
+      'MONDAY',
+      'TUESDAY',
+      'WEDNESDAY',
+      'THURSDAY',
+      'FRIDAY',
+      'SATURDAY',
+      'SUNDAY',
+    ] as const;
+    const names = [
+      'segunda',
+      'terca',
+      'quarta',
+      'quinta',
+      'sexta',
+      'sabado',
+      'domingo',
+    ] as const;
+    const mentioned = (clause: string): readonly string[] => {
+      const days = new Set<string>();
+      if (/\b(?:todos os dias|todo dia|qualquer dia)\b/u.test(clause))
+        order.forEach((day) => days.add(day));
+      if (/\b(?:fim|fins|final|finais) de semana\b/u.test(clause)) {
+        days.add('SATURDAY');
+        days.add('SUNDAY');
+      }
+      if (/\b(?:dias? de semana|dias? uteis|durante a semana)\b/u.test(clause))
+        order.slice(0, 5).forEach((day) => days.add(day));
+      // "segunda a sexta" is the whole span, not its two ends.
+      for (const range of clause.matchAll(
+        /\b(segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?\s+(?:a|ate)\s+(?:a\s+)?(segunda|terca|quarta|quinta|sexta|sabado|domingo)\b/gu,
+      )) {
+        const start = names.indexOf(range[1] as (typeof names)[number]);
+        const end = names.indexOf(range[2] as (typeof names)[number]);
+        if (start >= 0 && end >= start)
+          order.slice(start, end + 1).forEach((day) => days.add(day));
+      }
+      names.forEach((name, index) => {
+        if (new RegExp(`\\b${name}`, 'u').test(clause)) days.add(order[index]);
+      });
+      return [...days];
+    };
+    // "não posso segunda; terça e quinta posso": denied days never enter.
+    const { affirmed, denied } = this.polarMentions(value, mentioned);
+    const days = order.filter((day) => affirmed.has(day) && !denied.has(day));
+    return days.length > 0 ? Object.freeze(days) : undefined;
   }
 
   private times(value: string): readonly string[] {
-    const times = [
-      ...value.matchAll(/\b([01]?\d|2[0-3])(?::([0-5]\d))?\b/gu),
-    ].map((match) => `${match[1].padStart(2, '0')}:${match[2] ?? '00'}`);
+    const words: Readonly<Record<string, number>> = {
+      uma: 1,
+      duas: 2,
+      tres: 3,
+      quatro: 4,
+      cinco: 5,
+      seis: 6,
+      sete: 7,
+      oito: 8,
+      nove: 9,
+      dez: 10,
+      onze: 11,
+      doze: 12,
+    };
+    const times: string[] = [];
+    if (/\bmeio[ -]dia\b/u.test(value)) times.push('12:00');
+    if (/\bmeia[ -]noite\b/u.test(value)) times.push('00:00');
+    for (const match of value.matchAll(
+      /(?<![\d:])(?:(?:as|a)\s+)?(\d{1,2}|uma|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)(?:\s*(?:h|:)\s*(\d{2})(?!\d)|\s*h(?:oras?)?(?![a-z]))?(\s+e\s+meia)?(?:\s+(?:da|de)\s+(manha|tarde|noite|madrugada))?(?!\d)/gu,
+    )) {
+      const raw = match[1];
+      const isWord = raw in words;
+      // A spelled number is a time only with a time marker ("às sete", "sete da noite").
+      if (
+        isWord &&
+        !/^(?:as|a)\s/u.test(match[0]) &&
+        !/(?:h|:|horas?|meia|manha|tarde|noite|madrugada)/u.test(
+          match[0].slice(raw.length),
+        )
+      )
+        continue;
+      let hour = isWord ? words[raw] : Number(raw);
+      const minute = match[2] ? Number(match[2]) : match[3] ? 30 : 0;
+      const period = match[4];
+      if ((period === 'tarde' || period === 'noite') && hour < 12) hour += 12;
+      if (hour > 23 || minute > 59) continue;
+      times.push(
+        `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+      );
+    }
     return Object.freeze([...new Set(times)]);
   }
 
@@ -736,6 +827,35 @@ export class ProfileAnswerRecognizerService {
     return normalized.length > 0
       ? Object.freeze([...new Set(normalized)])
       : undefined;
+  }
+
+  /** Clauses split at punctuation and contrast; "menos/exceto" open a denial. */
+  private polarMentions(
+    value: string,
+    mentioned: (clause: string) => readonly string[],
+  ): { readonly affirmed: Set<string>; readonly denied: Set<string> } {
+    const affirmed = new Set<string>();
+    const denied = new Set<string>();
+    for (const clause of value
+      .split(/[,;.!?]|\b(?:mas|porem)\b|(?=\b(?:menos|exceto|tirando)\b)/u)
+      .map((part) => part.trim())
+      .filter(Boolean)) {
+      const target = /\b(?:nao|sem|nunca|nem|menos|exceto|tirando)\b/u.test(
+        clause,
+      )
+        ? denied
+        : affirmed;
+      for (const item of mentioned(clause)) target.add(item);
+    }
+    return { affirmed, denied };
+  }
+
+  private affirmedText(value: string): string {
+    return value
+      .split(/[,;.!?]|\b(?:mas|porem)\b/u)
+      .map((part) => part.trim())
+      .filter((part) => part && !/\b(?:nao|nunca|nem)\b/u.test(part))
+      .join('; ');
   }
 
   private explicitNone(value: string): boolean {

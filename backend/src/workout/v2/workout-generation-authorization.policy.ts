@@ -3,11 +3,35 @@ import {
   type ConversationGoalDecision,
 } from '../../context/conversation-goal-planner.contract';
 import { explicitPlanningIntent } from '../../conversation/understanding/explicit-planning-intent';
-import { affirmativePlanningText } from '../../conversation/understanding/planning-request-polarity.policy';
+import {
+  affirmativePlanningText,
+  hasWorkoutEffectRefusal,
+} from '../../conversation/understanding/planning-request-polarity.policy';
 
 export interface WorkoutEffectAuthorization {
   readonly effect: 'GENERATE' | 'UPDATE';
   readonly requestQuote: string;
+  /**
+   * D3 (approved 22/10): the effect and quote came from the contextual model
+   * interpretation of this owned turn (durable semantic receipt). Only then the
+   * closed-vocabulary intent classifier is not required again. Spans built by
+   * code (stored original messages) keep the deterministic recognition.
+   */
+  readonly interpreted?: true;
+}
+
+/** A request on behalf of someone else is never the customer's own effect. */
+export function isThirdPartyWorkoutRequest(text: string): boolean {
+  const folded = text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+  return (
+    /\b(?:para|pra|pro)\s+(?:a\s+|o\s+)?(?:minha|meu|minhas|meus|sua|seu)\s+(?:esposa|mulher|marido|namorad[oa]|noiv[oa]|filh[oa]s?|irmaos?|irmas?|mae|pai|amig[oa]s?|cliente|clientes|alun[oa]s?|vizinh[oa]|colega|prim[oa]|ti[oa]|avo|sogr[oa])\b/u.test(
+      folded,
+    ) ||
+    /\b(?:para|pra)\s+(?:ele|ela|eles|elas)\b/u.test(folded)
+  );
 }
 
 /** Subject/profile recognition is never permission to create or replace a plan. */
@@ -24,6 +48,8 @@ export function isWorkoutEffectAuthorized(
       !affirmativePlanningText(text).includes(affirmativePlanningText(request)))
   )
     return false;
+  if (semantic?.interpreted === true)
+    return !hasWorkoutEffectRefusal(text) && !isThirdPartyWorkoutRequest(request);
   // A quote proposes the request span; the established operation/domain policy
   // must independently recognize the requested effect. Modality is not consent.
   const intent = explicitPlanningIntent(request);

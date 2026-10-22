@@ -151,6 +151,7 @@ export class ConversationContinuationService {
           !isWorkoutEffectAuthorized(message.content, {
             effect,
             requestQuote: quote,
+            interpreted: true,
           })
         )
           return null;

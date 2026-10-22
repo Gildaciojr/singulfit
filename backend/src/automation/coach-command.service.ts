@@ -214,6 +214,7 @@ export class CoachCommandService {
       isWorkoutEffectAuthorized(message.content, {
         effect: reply.evidence.workoutEffect,
         requestQuote: reply.evidence.workoutRequestQuote,
+        interpreted: true,
       })
     ) {
       const result = await this.processTextMessage({
@@ -221,6 +222,7 @@ export class CoachCommandService {
         workoutEffectAuthorization: {
           effect: reply.evidence.workoutEffect,
           requestQuote: reply.evidence.workoutRequestQuote,
+          interpreted: true,
         },
         workoutEffectAcknowledgement: reply.content,
       });
