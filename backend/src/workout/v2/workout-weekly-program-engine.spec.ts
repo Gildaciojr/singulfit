@@ -1,7 +1,14 @@
 import {
+  compileWorkoutWeeklyProgram,
   WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
   WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE,
 } from './workout-weekly-program.compiler';
+import {
+  DURABLE_TEXT_REVISION,
+  DurableTextPendingError,
+} from '../../ai/durable-text-operation.contract';
+import { WorkoutPlanV2Parser } from './workout-plan-v2.parser';
+import type { GeneratedWorkoutPlanV2Candidate } from './workout-plan-v2.contract';
 import { weeklyProgramFixture } from './workout-weekly-program.fixtures';
 import { AIJobStatus, AIJobType, FitnessGoal } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -111,7 +118,7 @@ async function subject(
     promptVersion: {
       name: String(WORKOUT_PLANNING_V2_PROMPT.name),
       version: Number(WORKOUT_PLANNING_V2_PROMPT.version),
-      prompt: WORKOUT_PLANNING_V2_PROMPT.instructions,
+      prompt: String(WORKOUT_PLANNING_V2_PROMPT.instructions),
     },
     status: AIJobStatus.PENDING,
     result: null,
@@ -148,6 +155,7 @@ async function subject(
     createStandaloneJob,
     runTextJob,
     failJob,
+    enqueueWorkoutCompletion: jest.fn().mockResolvedValue(undefined),
   } as unknown as AIService;
   const activation = {
     ensureActive: jest.fn().mockResolvedValue(undefined),
@@ -797,4 +805,305 @@ describe('V15 weekly slots engine admission, bounded repair and historical routi
     await parser.engine.generateCandidate(parser.input);
     expect(parser.repairs[0]).not.toContain('publicTextFindings');
   });
+});
+
+describe('A1 incident recovery through the real planning engine, offline', () => {
+  function candidates() {
+    const f = weeklyProgramFixture('HOME');
+    const slot = f.program.slots.session_1;
+    if (!slot.cooldown) throw new Error('Missing cooldown fixture');
+    const activity = slot.cooldown.activities[0];
+    if (activity.kind === 'RESISTANCE')
+      throw new Error('Expected native clock');
+    const cap = f.blueprint.slots[0].phases.cooldown!;
+    const valid = {
+      ...f.program,
+      slots: {
+        ...f.program.slots,
+        session_1: {
+          ...slot,
+          cooldown: {
+            ...slot.cooldown,
+            budgetSeconds: cap,
+            activities: [
+              { ...activity, seconds: cap - 60 },
+              { ...activity, seconds: 60 },
+            ],
+          },
+        },
+      },
+    };
+    const invalid = {
+      ...valid,
+      slots: {
+        ...valid.slots,
+        session_1: {
+          ...valid.slots.session_1,
+          cooldown: {
+            ...valid.slots.session_1.cooldown,
+            activities: [
+              { ...activity, seconds: cap - 60 },
+              { ...activity, seconds: 120 },
+            ],
+          },
+        },
+      },
+    };
+    const legacy = new WorkoutPlanV2Parser().parse(
+      JSON.stringify(
+        compileWorkoutWeeklyProgram(
+          JSON.stringify(f.program),
+          f.context,
+          f.strategy,
+          f.blueprint,
+        ),
+      ),
+    );
+    return { valid, invalid, legacy, cap };
+  }
+
+  function nativeProposal(
+    base: GeneratedWorkoutPlanV2Candidate,
+    execution: 'CONFLICT' | 'REPAIRED',
+    changedClock = false,
+  ) {
+    return {
+      ...base,
+      sessions: base.sessions.map((session, si) => ({
+        ...session,
+        blocks: session.blocks.map((block, bi) => ({
+          ...block,
+          activities: block.activities.map((activity, ai) =>
+            si === 0 && bi === 0 && ai === 0 && activity.kind === 'TIMED'
+              ? {
+                  ...activity,
+                  durationSeconds: changedClock
+                    ? 240
+                    : activity.durationSeconds,
+                  prescription: {
+                    execution:
+                      execution === 'CONFLICT'
+                        ? {
+                            kind: 'COUNT' as const,
+                            minimum: 10,
+                            maximum: 10,
+                            perSide: false,
+                            alternating: false,
+                          }
+                        : null,
+                    load: null,
+                    effort: null,
+                    enduranceMetrics: [],
+                  },
+                }
+              : activity,
+          ),
+        })),
+      })),
+    };
+  }
+
+  it('repairs a rejected cooldown into a fully validated V15 result with numeric feedback', async () => {
+    const { valid, invalid, cap } = candidates();
+    const s = await subject([JSON.stringify(invalid), JSON.stringify(valid)]);
+    const result = await s.engine.generateCandidate(s.input);
+    expect(result.status).toBe('PENDING_COMPLETION');
+    expect(result.output.validation.status).not.toBe('INVALID');
+    expect(result.output.sessions).toHaveLength(3);
+    expect(s.createStandaloneJob).toHaveBeenCalledTimes(1);
+    expect(s.failJob).not.toHaveBeenCalled();
+    const request = JSON.parse(s.repairs[0]) as {
+      repair: {
+        instruction: string;
+        validationIssues: Array<{
+          details?: { observed: number; maximum: number };
+        }>;
+      };
+    };
+    expect(request.repair.validationIssues).toContainEqual(
+      expect.objectContaining({
+        details: expect.objectContaining({ observed: cap + 60, maximum: cap }),
+      }),
+    );
+    expect(request.repair.instruction).toContain('Time budget:');
+    expect(request.repair.instruction).not.toContain(
+      'sets 1 per activity and 2-3 rounds',
+    );
+    expect(result.storedResult.executionAudit).toMatchObject({
+      providerCalls: 2,
+      repairAttempted: true,
+    });
+  });
+
+  it.each([false, true])(
+    'repairs only the native execution representation (changes other clock: %s)',
+    async (changedClock) => {
+      const { legacy } = candidates();
+      const s = await subject([
+        JSON.stringify(nativeProposal(legacy, 'CONFLICT')),
+        JSON.stringify(nativeProposal(legacy, 'REPAIRED', changedClock)),
+      ]);
+      s.activation.isV15Authorized.mockReturnValue(false);
+      s.createStandaloneJob.mockResolvedValue({
+        ...s.job,
+        promptVersion: {
+          name: WORKOUT_PLANNING_V2_PROMPT_V12.name,
+          version: WORKOUT_PLANNING_V2_PROMPT_V12.version,
+          prompt: WORKOUT_PLANNING_V2_PROMPT_V12.instructions,
+        },
+      });
+      if (changedClock) {
+        await expect(s.engine.generateCandidate(s.input)).rejects.toMatchObject(
+          {
+            validation: {
+              issues: [
+                expect.objectContaining({
+                  reason: 'NATIVE_EXECUTION_REPAIR_CHANGED_OTHER_FIELDS',
+                }),
+              ],
+            },
+          },
+        );
+        expect(s.failJob).toHaveBeenCalledTimes(1);
+      } else {
+        const result = await s.engine.generateCandidate(s.input);
+        expect(result.output.validation.status).not.toBe('INVALID');
+        expect(result.storedResult.executionAudit).toMatchObject({
+          providerCalls: 2,
+          repairAttempted: true,
+        });
+        expect(s.failJob).not.toHaveBeenCalled();
+      }
+      expect(s.repairs).toHaveLength(1);
+      expect(JSON.parse(s.repairs[0]).repair.contract).toBe(
+        'NATIVE_EXECUTION_V1',
+      );
+    },
+  );
+
+  it.each([
+    [true, false],
+    [false, false],
+    [true, true],
+    [false, true],
+  ])(
+    'resumes fallback only with current provenance=%s, persisted rejection=%s',
+    async (currentProvenance, persistedRejection) => {
+      const { invalid, legacy } = candidates();
+      const s = await subject([JSON.stringify(invalid)]);
+      Object.assign(s.activation, { isV12FallbackEnabled: () => true });
+      const jobs = new Map<string, typeof s.job>();
+      s.findWorkoutOperation.mockImplementation(
+        (_userId: string, key: string) =>
+          Promise.resolve(jobs.get(key) ?? null),
+      );
+      s.createStandaloneJob.mockImplementation(
+        (args: { operationKey: string; promptName: string }) => {
+          const definition =
+            args.promptName === WORKOUT_PLANNING_V2_PROMPT_V12.name
+              ? WORKOUT_PLANNING_V2_PROMPT_V12
+              : WORKOUT_PLANNING_V2_PROMPT;
+          const job = {
+            ...s.job,
+            id: `job-${definition.version}`,
+            promptVersion: {
+              name: definition.name,
+              version: definition.version,
+              prompt: definition.instructions,
+            },
+          };
+          jobs.set(args.operationKey, job);
+          return Promise.resolve(job);
+        },
+      );
+      let paused = false;
+      s.runTextJob.mockImplementation(
+        (jobId: string, options: Parameters<AIService['runTextJob']>[1]) => {
+          const response = {
+            outputText:
+              jobId === 'job-12'
+                ? JSON.stringify(legacy)
+                : JSON.stringify(invalid),
+            responseId: `offline-${jobId}`,
+            model: 'offline-only',
+            promptTokens: 10,
+            completionTokens: 20,
+            totalTokens: 30,
+          };
+          if (!paused) {
+            paused = true;
+            const execution = JSON.parse(
+              options.executionContext ?? '{}',
+            ) as Record<string, unknown>;
+            expect(execution.fallbackOrigin).toMatchObject({
+              revision: 'V15_FALLBACK_V1',
+              userId: s.input.userId,
+            });
+            if (!currentProvenance) delete execution.fallbackOrigin;
+            const job = [...jobs.values()].find((value) => value.id === jobId);
+            if (!job) throw new Error('Missing durable job');
+            Object.assign(job, {
+              status: AIJobStatus.PROCESSING,
+              leaseExpiresAt: new Date(0),
+              result: {
+                durableTextOperation: {
+                  revision: DURABLE_TEXT_REVISION,
+                  requestInput: options.input,
+                  executionContext: JSON.stringify(execution),
+                  deadlineAt: new Date(Date.now() + 600_000).toISOString(),
+                  attempts: [],
+                  initialValidated: false,
+                  repairInput: null,
+                  accountingIssue: null,
+                },
+              },
+            });
+            return Promise.reject(new DurableTextPendingError());
+          }
+          const repair = options.repairInput?.(response);
+          return Promise.resolve({
+            ...response,
+            providerCalls: repair ? 2 : 1,
+            providerAttempts: repair ? [response, response] : [response],
+          });
+        },
+      );
+      await expect(s.engine.generateCandidate(s.input)).rejects.toBeInstanceOf(
+        DurableTextPendingError,
+      );
+      if (persistedRejection) {
+        const job = [...jobs.values()][0];
+        Object.assign(job, {
+          status: AIJobStatus.FAILED,
+          result: {
+            ...(job.result ?? {}),
+            rejection: {
+              stage: 'POST_GENERATION_VALIDATION',
+              issues: [
+                {
+                  code: 'INVALID_PARAMETER',
+                  severity: 'ERROR',
+                  path: 'session_1.cooldown',
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (currentProvenance) {
+        const result = await s.engine.generateCandidate(s.input);
+        expect(result.output.validation.status).not.toBe('INVALID');
+        expect(result.output.generationMetadata.aiJobId).toBe('job-12');
+        expect(
+          s.createStandaloneJob.mock.calls.map(([args]) => args.promptName),
+        ).toEqual([
+          WORKOUT_PLANNING_V2_PROMPT.name,
+          WORKOUT_PLANNING_V2_PROMPT_V12.name,
+        ]);
+      } else {
+        await expect(s.engine.generateCandidate(s.input)).rejects.toThrow();
+        expect(s.createStandaloneJob).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 });

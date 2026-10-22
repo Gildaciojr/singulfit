@@ -957,6 +957,39 @@ export function workoutSchemaForAuthorizedEquipment(
         },
       };
     }
+    // This dynamic schema is used for new generation/repair calls only.
+    // Native clocks have one representation: the model must not author a
+    // second, potentially contradictory dose in prescription.execution.
+    if (
+      definition.version >= 12 &&
+      value.properties &&
+      typeof value.properties === 'object' &&
+      'kind' in value.properties &&
+      'prescription' in value.properties
+    ) {
+      const kind = value.properties.kind;
+      const kinds =
+        kind && typeof kind === 'object' && 'enum' in kind ? kind.enum : null;
+      if (
+        Array.isArray(kinds) &&
+        kinds.length === 1 &&
+        (kinds[0] === 'TIMED' || kinds[0] === 'ENDURANCE')
+      ) {
+        const properties = result.properties as Record<string, unknown>;
+        properties.prescription = {
+          anyOf: [
+            {
+              ...prescriptionSchema,
+              properties: {
+                ...prescriptionSchema.properties,
+                execution: { type: 'null' },
+              },
+            },
+            { type: 'null' },
+          ],
+        };
+      }
+    }
     return result;
   }
   function nested(value: unknown): unknown {

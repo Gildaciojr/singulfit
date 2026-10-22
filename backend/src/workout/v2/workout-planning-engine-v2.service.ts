@@ -9,6 +9,11 @@ import {
 } from '@nestjs/common';
 import { AIJobStatus, AIJobType, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
+import {
+  isWorkoutV15FallbackOrigin,
+  isRecoverableWorkoutV15Rejection,
+  type WorkoutV15FallbackOrigin,
+} from './workout-fallback-origin.policy';
 import { AIService, AITextOperationError } from '../../ai/ai.service';
 import type { WorkoutApplicationExecutionInputV2 } from './execution/workout-application-execution.contract';
 import {
@@ -33,6 +38,7 @@ import {
   WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
   WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE,
   WEEKLY_VOLUME_REPAIR_GUIDANCE,
+  WEEKLY_TIME_BUDGET_REPAIR_GUIDANCE,
   weeklyProgramRepairAllowed,
   weeklyProgramRunningTextFindings,
 } from './workout-weekly-program.compiler';
@@ -46,6 +52,12 @@ import {
 import { applyWorkoutTargetedMutation } from './workout-targeted-mutation.policy';
 import { canonicalizeWorkoutTimedDurations } from './workout-timed-duration.canonicalizer';
 import { reconcileWorkoutPrescriptions } from './workout-prescription.policy';
+import {
+  NATIVE_EXECUTION_REPAIR,
+  nativeExecutionRepairReference,
+  persistedNativeExecutionRepairReference,
+  matchesNativeExecutionRepair,
+} from './workout-native-execution-repair.policy';
 import { WorkoutPlanV2Validator } from './workout-plan-v2.validator';
 import type {
   GeneratedWorkoutPlanV2Candidate,
@@ -79,7 +91,10 @@ export const WORKOUT_PLANNING_V2_EXECUTION_REVISION =
 export class WorkoutPostGenerationValidationError extends BadGatewayException {
   constructor(readonly validation: WorkoutPlanValidationResult) {
     super(
-      `Treino V2 reprovado: ${validation.issues.map((issue) => issue.code).join(',')}`,
+      `Treino V2 reprovado: ${validation.issues
+        .filter((issue) => issue.severity === 'ERROR')
+        .map((issue) => issue.code)
+        .join(',')}`,
     );
   }
 }
@@ -203,7 +218,8 @@ export class WorkoutPlanningEngineV2Service {
         false,
       );
     } catch (error: unknown) {
-      // Only a NEW V15 operation whose draft was rejected may fall back. The
+      // Only V15 operations born with this policy (including durable resumes)
+      // whose draft was rejected may fall back. Historical operations cannot.
       // failed V15 job already reversed its usage, and V12 runs under its own
       // operation key, validator and safety gates. Off unless explicitly enabled.
       if (
@@ -443,7 +459,13 @@ export class WorkoutPlanningEngineV2Service {
                   ? WORKOUT_PLANNING_V2_PROMPT_V9
                   : newDefinition;
     probe.newV15 =
-      !v15 && !v14 && !v13 && !v12 && !v11 && !v10 && !legacy &&
+      !v15 &&
+      !v14 &&
+      !v13 &&
+      !v12 &&
+      !v11 &&
+      !v10 &&
+      !legacy &&
       definition.version >= 15;
     // Never activate V15 while replaying historical operations. New jobs use
     // the active prompt belonging to their selected, version-specific name.
@@ -570,6 +592,7 @@ export class WorkoutPlanningEngineV2Service {
         prepared: PreparedWorkoutPlanningV2;
         recognizedContext: GenerateWorkoutPlanV2Input['recognizedContext'];
         previousPlan: WorkoutPlanV2 | null;
+        fallbackOrigin?: WorkoutV15FallbackOrigin;
       };
       if (
         !frozen.prepared?.context ||
@@ -587,6 +610,15 @@ export class WorkoutPlanningEngineV2Service {
       };
       canonical = durable.requestInput;
       payload = JSON.parse(canonical) as typeof payload;
+      if (
+        definition.version >= 15 &&
+        isWorkoutV15FallbackOrigin(frozen.fallbackOrigin, {
+          userId: input.userId,
+          operationKey,
+          requestId: input.currentRequest?.requestId,
+        })
+      )
+        probe.newV15 = true;
     }
     if (job.status === AIJobStatus.COMPLETED) {
       const stored = this.stored(job.result);
@@ -626,10 +658,31 @@ export class WorkoutPlanningEngineV2Service {
         completion: null,
       });
     }
-    if (job.status === AIJobStatus.FAILED)
+    if (job.status === AIJobStatus.FAILED) {
+      if (
+        definition.version >= 15 &&
+        isRecoverableWorkoutV15Rejection(job.result, {
+          userId: input.userId,
+          operationKey,
+          requestId: input.currentRequest?.requestId,
+        })
+      )
+        throw new WorkoutPostGenerationValidationError({
+          status: 'INVALID',
+          issues: [
+            {
+              code: 'INVALID_PARAMETER',
+              severity: 'ERROR',
+              path: 'recovery',
+              category: 'STRUCTURAL',
+              reason: 'PERSISTED_V15_VALIDATION_REJECTION',
+            },
+          ],
+        });
       throw new ServiceUnavailableException(
         'Operação idempotente do treino V2 já falhou',
       );
+    }
     if (
       job.status === AIJobStatus.PROCESSING &&
       (!durable || (job.leaseExpiresAt && job.leaseExpiresAt > new Date()))
@@ -644,6 +697,7 @@ export class WorkoutPlanningEngineV2Service {
     if (!resolvedStrategy)
       throw new ServiceUnavailableException('Workout strategy unavailable');
     let initialOutput: WorkoutPlanV2 | undefined;
+    let nativeRepairReference: GeneratedWorkoutPlanV2Candidate | null = null;
     let initialValidation: WorkoutPlanValidationResult | undefined;
     let repairAttempted = Boolean(
       durable?.initialValidated && durable.repairInput !== null,
@@ -686,6 +740,19 @@ export class WorkoutPlanningEngineV2Service {
           recognizedContext: effectiveInput.recognizedContext,
           previousPlan: effectiveInput.previousPlan ?? null,
           applicationInput: continuation?.applicationInput,
+          ...(definition.version >= 15 &&
+          probe.newV15 &&
+          input.currentRequest?.requestId &&
+          this.promptActivation.isV12FallbackEnabled?.() === true
+            ? {
+                fallbackOrigin: {
+                  revision: 'V15_FALLBACK_V1',
+                  userId: input.userId,
+                  operationKey,
+                  requestId: input.currentRequest.requestId,
+                } satisfies WorkoutV15FallbackOrigin,
+              }
+            : {}),
         }),
         jsonSchema:
           definition.version >= 15 &&
@@ -766,12 +833,17 @@ export class WorkoutPlanningEngineV2Service {
                     error.validation.issues.some(
                       (i) =>
                         isWeeklyVolumeReduction(i) ||
-                        i.reason === 'DOSE_EXCEEDS_AUTHORED_BUDGET' ||
                         i.reason === 'CIRCUIT_SINGLE_ROUND_UNDERFILLED' ||
                         i.reason === 'TEXT_DOSE_LATERALITY_CONTRADICTION' ||
                         i.reason === 'CIRCUIT_DOSE_IS_PER_ROUND',
                     )
                       ? ` ${WEEKLY_VOLUME_REPAIR_GUIDANCE}`
+                      : '') +
+                    (definition.version >= 15 &&
+                    error.validation.issues.some(
+                      (i) => i.reason === 'DOSE_EXCEEDS_AUTHORED_BUDGET',
+                    )
+                      ? ` ${WEEKLY_TIME_BUDGET_REPAIR_GUIDANCE}`
                       : '') +
                     (definition.version >= 15 &&
                     error.validation.issues.some(
@@ -791,6 +863,10 @@ export class WorkoutPlanningEngineV2Service {
             initialValidation = error.validation;
             const errors = error.validation.issues.filter(
               (issue) => issue.severity === 'ERROR',
+            );
+            nativeRepairReference = nativeExecutionRepairReference(
+              originalCandidate,
+              error.validation.issues,
             );
             const repairable: ReadonlySet<string> = new Set([
               'ENDURANCE_MODE_CONFLICT',
@@ -818,16 +894,17 @@ export class WorkoutPlanningEngineV2Service {
             ]);
             if (
               !errors.length ||
-              !errors.every(
-                (issue) =>
-                  repairable.has(issue.code) ||
-                  (issue.code === 'INVALID_PARAMETER' &&
-                    issue.category === 'STRUCTURAL' &&
-                    [
-                      'EXECUTION_UNIT_REPRESENTATION',
-                      'REDUNDANT_NATIVE_EXECUTION',
-                    ].includes(issue.reason ?? '')),
-              )
+              (!nativeRepairReference &&
+                !errors.every(
+                  (issue) =>
+                    repairable.has(issue.code) ||
+                    (issue.code === 'INVALID_PARAMETER' &&
+                      issue.category === 'STRUCTURAL' &&
+                      [
+                        'EXECUTION_UNIT_REPRESENTATION',
+                        'REDUNDANT_NATIVE_EXECUTION',
+                      ].includes(issue.reason ?? '')),
+                ))
             )
               throw error;
             repairAttempted = true;
@@ -835,6 +912,9 @@ export class WorkoutPlanningEngineV2Service {
               ...payload,
               repair: {
                 originalCandidate,
+                ...(nativeRepairReference
+                  ? { contract: NATIVE_EXECUTION_REPAIR }
+                  : {}),
                 validationIssues: error.validation.issues,
                 immutableFields: [
                   'currentRequest',
@@ -843,17 +923,43 @@ export class WorkoutPlanningEngineV2Service {
                   'safetyPolicy',
                   'ownership',
                 ],
-                instruction:
-                  'Correct only the reported issues. Preserve all resolved constraints. Return the complete candidate.',
+                instruction: nativeRepairReference
+                  ? 'For each reported native execution conflict, set only that activity prescription.execution to null. TIMED already owns its durationSeconds/workSeconds/rounds/recoverySeconds and ENDURANCE its durationMinutes. Preserve every other field exactly, including those native clocks, equipment, effort, metrics, activity keys and all other activities. Do not change a duration to match the conflicting redundant dose. Return the complete candidate; the backend checks this invariant and all original safety rules.'
+                  : 'Correct only the reported issues. Preserve all resolved constraints. Return the complete candidate.',
               },
             });
           }
         },
       });
+      const parsedCandidate = initialOutput
+        ? null
+        : parseGenerated(response.outputText);
+      const repairReference =
+        nativeRepairReference ??
+        persistedNativeExecutionRepairReference(
+          response.durableTextOperation?.repairInput ?? durable?.repairInput,
+        );
+      if (
+        repairReference &&
+        parsedCandidate &&
+        !matchesNativeExecutionRepair(repairReference, parsedCandidate)
+      )
+        throw new WorkoutPostGenerationValidationError({
+          status: 'INVALID',
+          issues: [
+            {
+              code: 'INVALID_PARAMETER',
+              severity: 'ERROR',
+              category: 'PRESCRIPTION',
+              path: 'repair',
+              reason: 'NATIVE_EXECUTION_REPAIR_CHANGED_OTHER_FIELDS',
+            },
+          ],
+        });
       const output =
         initialOutput ??
         this.finalize(
-          parseGenerated(response.outputText),
+          parsedCandidate ?? parseGenerated(response.outputText),
           prepared,
           {
             engineVersion: 2,

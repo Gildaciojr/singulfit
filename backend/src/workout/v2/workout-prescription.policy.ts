@@ -144,6 +144,7 @@ export function workoutPrescriptionIssues(
   const invalid = (
     reason = 'PRESCRIPTION_CONFLICT',
     issueCategory = category,
+    details?: WorkoutPlanValidationIssue['details'],
   ): void => {
     issues.push({
       code: 'INVALID_PARAMETER',
@@ -151,6 +152,7 @@ export function workoutPrescriptionIssues(
       path: `${activity.activityKey}.prescription.${field}`,
       category: issueCategory,
       reason,
+      ...(details ? { details } : {}),
     });
   };
   const execution = prescription.execution;
@@ -218,6 +220,12 @@ export function workoutPrescriptionIssues(
       invalid(
         redundant ? 'REDUNDANT_NATIVE_EXECUTION' : 'EXECUTION_KIND_CONFLICT',
         redundant ? 'STRUCTURAL' : 'PRESCRIPTION',
+        {
+          observed: execution.kind,
+          expected: null,
+          maximum: seconds,
+          unit: 'SECONDS',
+        },
       );
     }
     // Load/pace/HR/power never belong in a count field, even with typed execution.

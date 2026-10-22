@@ -270,6 +270,17 @@ export interface WorkoutPlanValidationIssue {
     | 'EVIDENCE'
     | 'QUALITY';
   readonly reason?: string;
+  /** Numeric/structural feedback for a bounded repair; never profile or message text. */
+  readonly details?: Readonly<{
+    observed?: number | string | null;
+    expected?: number | string | null;
+    maximum?: number;
+    base?: number;
+    maximumChange?: number;
+    unit?: 'SECONDS' | 'PERCENT' | 'SETS' | 'COUNT';
+    activitySeconds?: readonly number[];
+    repetitions?: number;
+  }>;
 }
 
 export interface WorkoutPlanValidationResult {

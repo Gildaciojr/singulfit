@@ -9,6 +9,7 @@ import { workoutDurableContinuation } from '../workout/v2/execution/workout-dura
 import { WorkoutPlanV2Formatter } from '../workout/v2/workout-plan-v2.formatter';
 import { coachUserFirstName } from '../context/coach-user-name.policy';
 import { CoachCommandService } from './coach-command.service';
+import { isRecoverableWorkoutV15Rejection } from '../workout/v2/workout-fallback-origin.policy';
 
 @Injectable()
 export class WorkoutAsyncCompletionService implements OnModuleInit {
@@ -57,7 +58,14 @@ export class WorkoutAsyncCompletionService implements OnModuleInit {
     )
       throw new DurableTextPendingError();
     let content: string;
-    if (job.status === AIJobStatus.FAILED) {
+    if (
+      job.status === AIJobStatus.FAILED &&
+      !isRecoverableWorkoutV15Rejection(job.result, {
+        userId: job.userId,
+        operationKey: job.operationKey ?? '',
+        requestId: input.generationInput.currentRequest?.requestId,
+      })
+    ) {
       content =
         'Não consegui concluir seu treino personalizado desta vez. Tente novamente em alguns instantes.';
     } else {

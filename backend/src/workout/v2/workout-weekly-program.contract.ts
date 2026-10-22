@@ -435,7 +435,7 @@ export function workoutWeeklyProgramSchema(
       { type: 'null' },
     ],
   };
-  function activities(phase: WeeklyPhase): Schema {
+  function activities(phase: WeeklyPhase, cap: number): Schema {
     const candidates = activityChoices
       .filter((a) => {
         const kind = (objectProperties(a).kind.enum as string[])[0];
@@ -481,7 +481,12 @@ export function workoutWeeklyProgramSchema(
                 maxItems: 1,
               });
         if (properties.seconds)
-          properties.seconds = integer(phase === 'main' ? 15 : 30, 14400);
+          properties.seconds = {
+            ...integer(phase === 'main' ? 15 : 30, Math.min(cap, 14400)),
+            description:
+              `Segundos desta atividade, dentro do orçamento TOTAL da fase (máximo ${cap} s). ` +
+              'Divida o orçamento entre todas as atividades; não repita o total em cada uma.',
+          };
         if (properties.mode)
           properties.mode = enumeration(
             blueprint.modality === 'WALKING' ||
@@ -587,11 +592,16 @@ export function workoutWeeklyProgramSchema(
           : [sequential, rounds];
     const repeated = clocks.some((c) => c !== sequential);
     return obj({
-      budgetSeconds: integer(phase === 'main' ? 60 : 60, cap),
+      budgetSeconds: {
+        ...integer(60, cap),
+        description:
+          `Orçamento TOTAL deste bloco, no máximo ${cap} segundos. ` +
+          'A soma de execução, lados, séries, pausas e rodadas deve caber neste valor.',
+      },
       clock: { anyOf: clocks },
       activities: repeated
-        ? describeDosePerRound(activities(phase))
-        : activities(phase),
+        ? describeDosePerRound(activities(phase, cap))
+        : activities(phase, cap),
     });
   }
   const definitions: Record<string, Schema> = {};

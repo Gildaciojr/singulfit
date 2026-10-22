@@ -17,6 +17,10 @@ import {
 import { draftSchemaIssue } from './workout-v14.schema';
 import { workoutRunningTerm } from './workout-modality-expertise.policy';
 import {
+  workoutDraftActivitySeconds,
+  workoutDraftKnownSeconds,
+} from './workout-draft-timing.policy';
+import {
   buildWorkoutWeeklyBlueprint,
   workoutWeeklyProgramSchema,
   resolveWeeklyProgramSchema,
@@ -37,23 +41,16 @@ function issue(
   reason: string,
   category: WorkoutPlanValidationIssue['category'] = 'PRESCRIPTION',
   code: WorkoutPlanValidationIssue['code'] = 'INVALID_PARAMETER',
+  details?: WorkoutPlanValidationIssue['details'],
 ): WorkoutPlanValidationIssue {
-  return { path, reason, category, code, severity: 'ERROR' };
-}
-function natural(block: WeeklyProgramBlock): number {
-  return block.activities.reduce(
-    (sum, a) =>
-      sum +
-      (a.kind === 'RESISTANCE'
-        ? (a.dose.unit === 'SECONDS'
-            ? a.sets *
-              a.dose.maximum *
-              (a.dose.laterality === 'PER_SIDE' ? 2 : 1)
-            : 0) +
-          Math.max(0, a.sets - 1) * a.restSeconds
-        : a.seconds),
-    0,
-  );
+  return {
+    path,
+    reason,
+    category,
+    code,
+    severity: 'ERROR',
+    ...(details ? { details } : {}),
+  };
 }
 /** Conservative time of ONE circuit round: ~4 s per counted repetition,
  * timed doses at their maximum, and the authored pause after every set. */
@@ -351,7 +348,8 @@ export function compileWorkoutWeeklyProgram(
         const c = clock(b);
         const known =
           c.format === 'SEQUENTIAL' || c.format === 'ROUNDS'
-            ? natural(b) * (c.format === 'ROUNDS' ? c.rounds : 1)
+            ? workoutDraftKnownSeconds(b.activities) *
+              (c.format === 'ROUNDS' ? c.rounds : 1)
             : c.format === 'EMOM'
               ? c.cycles * b.activities.length * 60
               : c.format === 'INTERVAL'
@@ -363,7 +361,19 @@ export function compileWorkoutWeeklyProgram(
                 : b.budgetSeconds;
         if (known > b.budgetSeconds)
           errors.push(
-            issue(`${slot.key}.${phase}`, 'DOSE_EXCEEDS_AUTHORED_BUDGET'),
+            issue(
+              `${slot.key}.${phase}`,
+              'DOSE_EXCEEDS_AUTHORED_BUDGET',
+              'PRESCRIPTION',
+              'INVALID_PARAMETER',
+              {
+                observed: known,
+                maximum: b.budgetSeconds,
+                unit: 'SECONDS',
+                activitySeconds: b.activities.map(workoutDraftActivitySeconds),
+                repetitions: c.format === 'ROUNDS' ? c.rounds : 1,
+              },
+            ),
           );
         for (const [ai, a] of b.activities.entries()) {
           const path = `${slot.key}.${phase}.activities[${ai}]`;
@@ -642,3 +652,6 @@ export const WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE =
   'Progression text: a path s_N_b_M_a_K.progression[i] is slot session_N, block M in warmup/main/cooldown order among the present phases, activity K (1-based). Rewrite only that progression condition as one plain sentence of 3+ words and at most 240 characters using only letters, digits, spaces and , . % ( ) -; no colon, semicolon, slash, quotes or symbols such as ≤ ≥ + ×; do not name equipment, load, pace or heart rate; never tell the user to ignore pain. If no such condition fits, return an empty progression for that activity. Never raise change, volume or intensity.';
 export const WEEKLY_VOLUME_REPAIR_GUIDANCE =
   'Volume/budget: in ROUNDS, FOR_TIME and INTERVAL blocks, sets count per round (total sets = sets x rounds). Fix it with sets 1 per activity and 2-3 rounds; never collapse to a single round unless two rounds cannot fit the budget. A circuit reported as CIRCUIT_SINGLE_ROUND_UNDERFILLED is too light: use 2-3 rounds that still fit its budgetSeconds. The main block must still use most of its budgetSeconds (execution and rest included) without exceeding it, and total strength sets must stay within the reported limit. Never add equipment or intensity. Laterality must match the instruction text (alternating => ALTERNATING, each side => PER_SIDE).';
+
+export const WEEKLY_TIME_BUDGET_REPAIR_GUIDANCE =
+  'Time budget: each reported phase includes details.observed (the computed seconds), details.maximum (its unchanged budgetSeconds), and activitySeconds (known seconds per activity before repeated rounds). Replace the doses of that reported phase so their COMPLETE sum, including sets, per-side execution, rest and rounds, fits the original budget. For example 180 + 120 = 300 cannot fit a 180-second cooldown; 120 + 60 = 180 can. Do not repeat the rejected numbers, raise budgetSeconds, change the weekly slots, add equipment or intensity, or apply circuit-round advice to SEQUENTIAL preparation/recovery. Count/distance doses have unknown cadence: do not invent a conversion to seconds. Return the complete program for all original checks again.';

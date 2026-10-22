@@ -17,6 +17,7 @@ import { draftSchemaIssue } from './workout-v14.schema';
 import { workoutExecutableProgrammingIssues } from './workout-executable-programming.policy';
 import { WorkoutPlanV2Parser } from './workout-plan-v2.parser';
 import { projectWorkoutProgression } from './workout-public-projection';
+import { workoutDraftKnownSeconds } from './workout-draft-timing.policy';
 
 /** New operations only: a confirmed running target is already relevant context.
  * Keep the physical goal and raw facts; do not claim this inference was declared.
@@ -111,7 +112,16 @@ export function compileWorkoutDraftV14(
     reason: string,
     category: WorkoutPlanValidationIssue['category'] = 'STRUCTURAL',
     code: WorkoutPlanValidationIssue['code'] = 'INVALID_PARAMETER',
-  ) => issues.push({ path, reason, category, code, severity: 'ERROR' });
+    details?: WorkoutPlanValidationIssue['details'],
+  ) =>
+    issues.push({
+      path,
+      reason,
+      category,
+      code,
+      severity: 'ERROR',
+      ...(details ? { details } : {}),
+    });
   if (draft.modality !== strategy.modality)
     add('modality', 'CONTEXT_MISMATCH', 'SAFETY', 'MODALITY_MISMATCH');
   if (
@@ -218,6 +228,15 @@ export function compileWorkoutDraftV14(
           'PROGRESSION_BASE_OR_DIRECTION_INVALID',
           'SAFETY',
           'AGGRESSIVE_PROGRESSION',
+          {
+            observed: percent,
+            maximum: strategy.progressionPolicy.maximumWeeklyIncreasePercent,
+            base,
+            maximumChange:
+              (base * strategy.progressionPolicy.maximumWeeklyIncreasePercent) /
+              100,
+            unit: 'PERCENT',
+          },
         );
       // Scope is attached structurally, never inferred from natural language.
       if (
@@ -229,6 +248,15 @@ export function compileWorkoutDraftV14(
           'SCOPED_INCREASE_EXCEEDS_CAP',
           'SAFETY',
           'AGGRESSIVE_PROGRESSION',
+          {
+            observed: percent,
+            maximum: strategy.progressionPolicy.maximumWeeklyIncreasePercent,
+            base,
+            maximumChange:
+              (base * strategy.progressionPolicy.maximumWeeklyIncreasePercent) /
+              100,
+            unit: 'PERCENT',
+          },
         );
       if (base + rule.change < 0)
         add(
@@ -275,19 +303,7 @@ export function compileWorkoutDraftV14(
       const uncertain = block.activities.some(
         (a) => a.kind === 'RESISTANCE' && a.dose.unit !== 'SECONDS',
       );
-      const naturalSeconds = block.activities.reduce(
-        (sum, a) =>
-          sum +
-          (a.kind === 'RESISTANCE'
-            ? (a.dose.unit === 'SECONDS'
-                ? a.sets *
-                  a.dose.maximum *
-                  (a.dose.laterality === 'PER_SIDE' ? 2 : 1)
-                : 0) +
-              Math.max(0, a.sets - 1) * a.restSeconds
-            : a.seconds),
-        0,
-      );
+      const naturalSeconds = workoutDraftKnownSeconds(block.activities);
       const intervalWorkSeconds =
         block.activities.length === 1 && block.activities[0].kind === 'TIMED'
           ? block.activities[0].seconds
