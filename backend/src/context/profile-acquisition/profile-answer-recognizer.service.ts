@@ -5,7 +5,11 @@ import {
   isFullPlanReplacementRequest,
   isProductivePlanCreationRequest,
 } from '../../conversation/understanding/full-plan-replacement.policy';
-import type { ContextualProfileConfirmation } from './profile-acquisition.contract';
+import {
+  modalityAcceptedByYes,
+  modalityPromptKind,
+  type ContextualProfileConfirmation,
+} from './profile-acquisition.contract';
 import { Injectable } from '@nestjs/common';
 import {
   CoachProfileAcquisitionField,
@@ -128,10 +132,12 @@ export class ProfileAnswerRecognizerService {
         field: specification.field,
         disposition: 'RECOGNIZED',
         valueType: CoachProfileValueType.TEXT,
-        value:
-          specification.questionKind === 'WALKING_OFFER'
-            ? 'WALKING'
-            : 'RUNNING',
+        // "sim" keeps exactly what was asked: walking for the offer, otherwise
+        // the saved modality named in the question (running included).
+        value: modalityAcceptedByYes(
+          modalityPromptKind(specification.questionKind) ??
+            'RUNNING_MODALITY_CONFIRMATION',
+        ),
         confidence: 'DETERMINISTIC',
         reasonCode: 'DETERMINISTIC_MATCH',
         confirmationRequired: false,

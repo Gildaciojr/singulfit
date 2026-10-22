@@ -1039,7 +1039,7 @@ export class CoachPlanningExecutionService {
       declaredModality,
       profileModality,
       profileModalityExplicit:
-        declaredModality !== null || profileModality !== 'RUNNING'
+        declaredModality !== null || profileModality === null
           ? true
           : await this.modalityConfirmedForRequest(userId, runtime),
       runningCapacityKm: declaredCapacity ?? storedCapacity,
@@ -1047,7 +1047,7 @@ export class CoachPlanningExecutionService {
   }
 
   /**
-   * A generic request never assumes the saved running: the user is asked once
+   * A generic request never assumes the saved modality: the user is asked once
    * per request. The answered question of this very request ends that loop,
    * including an unchanged value, which is stored as an inactive row.
    */
@@ -1062,7 +1062,10 @@ export class CoachPlanningExecutionService {
       where: {
         userId,
         field: CoachProfileAcquisitionField.TRAINING_MODALITY,
-        questionKind: 'RUNNING_MODALITY_CONFIRMATION',
+        OR: [
+          { questionKind: 'RUNNING_MODALITY_CONFIRMATION' },
+          { questionKind: { startsWith: 'MODALITY_CONFIRMATION_' } },
+        ],
         active: false,
         status: { in: ['ANSWERED', 'COMPLETED'] },
         origin: { endsWith: `:${requestId}` },

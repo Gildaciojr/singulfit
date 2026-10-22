@@ -543,6 +543,10 @@ export class CoachAdaptiveProfileCollectorService {
             candidate.state === PROFILE_ACQUISITION_STATE.WAITING_CONFIRMATION),
       ) ?? null;
 
+    const profileModalityToConfirm =
+      selectedCandidate?.reason === 'PROFILE_MODALITY_CONFIRMATION'
+        ? input.conversationContext.profileModalityToConfirm
+        : undefined;
     return Object.freeze({
       intent: input.intent,
       shouldAsk: selectedCandidate !== null,
@@ -554,6 +558,7 @@ export class CoachAdaptiveProfileCollectorService {
         orderedCandidates,
         selectedCandidate,
       ),
+      ...(profileModalityToConfirm ? { profileModalityToConfirm } : {}),
     });
   }
 
@@ -1037,6 +1042,12 @@ export class CoachAdaptiveProfileCollectorService {
         return input.conversationContext.modality?.evidence === 'EXPLICIT'
           ? null
           : 'PROFILE_RUNNING_CONFIRMATION';
+      // Any saved modality is confirmed when the request names none.
+      case 'CONFIRM_PROFILE_MODALITY':
+        return input.conversationContext.modality?.evidence === 'EXPLICIT' ||
+          !input.conversationContext.profileModalityToConfirm
+          ? null
+          : 'PROFILE_MODALITY_CONFIRMATION';
       // Capacity 0 offers walking even when running was declared explicitly.
       case 'OFFER_WALKING':
         return 'RUNNING_CAPACITY_ZERO_WALKING_OFFER';
@@ -1048,6 +1059,7 @@ export class CoachAdaptiveProfileCollectorService {
   private isModalityPromptReason(reason: ProfileAcquisitionReason): boolean {
     return (
       reason === 'PROFILE_RUNNING_CONFIRMATION' ||
+      reason === 'PROFILE_MODALITY_CONFIRMATION' ||
       reason === 'RUNNING_CAPACITY_ZERO_WALKING_OFFER'
     );
   }

@@ -53,10 +53,36 @@ describe('runningPlanningGate (B before A, then C)', () => {
     );
   });
 
-  it.each(['GYM_STRENGTH', 'WALKING', 'HOME_WORKOUT', null])(
-    'leaves a %s profile untouched',
+  it.each(['GYM_STRENGTH', 'WALKING', 'HOME_WORKOUT', 'CROSSFIT'])(
+    'confirms a saved %s modality when the request names none (owner rule 22/10)',
     (profileModality) => {
-      expect(gate({ profileModality, runningCapacityKm: 0 })).toEqual({});
+      expect(gate({ profileModality, runningCapacityKm: 0 })).toEqual({
+        runningModalityPrompt: 'CONFIRM_PROFILE_MODALITY',
+        profileModalityToConfirm: profileModality,
+      });
     },
   );
+
+  it.each(['GYM_STRENGTH', 'WALKING', 'HOME_WORKOUT', null])(
+    'leaves a %s profile untouched once this request answered the question',
+    (profileModality) => {
+      expect(
+        gate({
+          profileModality,
+          profileModalityExplicit: true,
+          runningCapacityKm: 0,
+        }),
+      ).toEqual({});
+    },
+  );
+
+  it('never confirms when there is no saved modality (the field itself is asked)', () => {
+    expect(gate({ profileModality: null })).toEqual({});
+  });
+
+  it('never confirms a non-running modality declared in the request', () => {
+    expect(
+      gate({ profileModality: 'RUNNING', declaredModality: 'GYM_STRENGTH' }),
+    ).toEqual({});
+  });
 });

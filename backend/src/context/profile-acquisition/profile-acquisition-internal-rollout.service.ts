@@ -38,6 +38,7 @@ import { ProfileAcquisitionRuntimeService } from './profile-acquisition-runtime.
 import {
   PROFILE_ACQUISITION_MODE,
   isWritingAcquisitionMode,
+  modalityPromptKind,
   type ProfileAcquisitionMode,
   type ProfileQuestionSpecification,
   type RecognizedProfileAnswer,
@@ -1071,8 +1072,7 @@ export class ProfileAcquisitionInternalRolloutService {
     // Only the two forced modality questions restore a non-default specification.
     const modalityPrompt =
       cycle.field === CoachProfileAcquisitionField.TRAINING_MODALITY &&
-      (cycle.questionKind === 'RUNNING_MODALITY_CONFIRMATION' ||
-        cycle.questionKind === 'WALKING_OFFER');
+      modalityPromptKind(cycle.questionKind) !== null;
     const specification = modalityPrompt
       ? this.questionSpecifications.forCycle(cycle.field, cycle.questionKind)
       : this.questionSpecifications.forField(
@@ -1392,7 +1392,7 @@ export class ProfileAcquisitionInternalRolloutService {
       content:
         specification.questionKind === 'WALKING_OFFER'
           ? 'Tudo bem. Quando você conseguir correr um pouco sem parar, me diga quantos km e eu monto o plano de corrida.'
-          : 'Tudo bem. Quando quiser, me diga se prefere corrida ou força/academia.',
+          : 'Tudo bem. Quando quiser, me diga o tipo de treino: academia, crossfit, corrida na rua ou treino em casa.',
     });
     await this.audit(cycle.userId, cycle.id, {
       event: outcome === 'DECLINED' ? 'ANSWER_DECLINED' : 'ANSWER_DEFERRED',

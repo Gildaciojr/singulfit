@@ -2070,7 +2070,10 @@ describe('CoachPlanningExecutionService', () => {
           where: expect.objectContaining({
             userId: 'user-id',
             field: 'TRAINING_MODALITY',
-            questionKind: 'RUNNING_MODALITY_CONFIRMATION',
+            OR: [
+              { questionKind: 'RUNNING_MODALITY_CONFIRMATION' },
+              { questionKind: { startsWith: 'MODALITY_CONFIRMATION_' } },
+            ],
             origin: { endsWith: ':original-request-id' },
           }),
         }),
@@ -2106,15 +2109,28 @@ describe('CoachPlanningExecutionService', () => {
       });
     });
 
-    it('leaves other modalities without any running gate', async () => {
+    it('confirms any saved modality on a generic request, never assuming it (owner rule 22/10)', async () => {
       const s = runningSubject({
         profileModality: 'GYM_STRENGTH',
-        storedSource: 'ONBOARDING',
+        storedSource: 'USER_REPORTED',
+      });
+      await s.run();
+      expect(s.context()).toMatchObject({
+        runningModalityPrompt: 'CONFIRM_PROFILE_MODALITY',
+        profileModalityToConfirm: 'GYM_STRENGTH',
+      });
+      expect(s.context().requiresRunningCapacityProfile).toBeUndefined();
+    });
+
+    it('generates a saved non-running modality once this request answered the question', async () => {
+      const s = runningSubject({
+        profileModality: 'GYM_STRENGTH',
+        originalRequestMessageId: 'original-request-id',
+        confirmedForRequest: true,
       });
       await s.run();
       expect(s.context().runningModalityPrompt).toBeUndefined();
-      expect(s.context().requiresRunningCapacityProfile).toBeUndefined();
-      expect(s.fieldValue).not.toHaveBeenCalled();
+      expect(s.context().profileModalityToConfirm).toBeUndefined();
     });
 
     it('resumes the original request with the modality answered after it', async () => {

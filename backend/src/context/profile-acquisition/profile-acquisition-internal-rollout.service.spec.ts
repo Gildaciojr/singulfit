@@ -3063,6 +3063,11 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
       ['RUNNING_MODALITY_CONFIRMATION', 'corrida', 'RUNNING'],
       ['RUNNING_MODALITY_CONFIRMATION', 'academia', 'GYM_STRENGTH'],
       ['RUNNING_MODALITY_CONFIRMATION', 'prefiro força', 'GYM_STRENGTH'],
+      // B1/D2 (22/10): any saved modality is confirmed on a generic request.
+      ['MODALITY_CONFIRMATION_GYM_STRENGTH', 'sim', 'GYM_STRENGTH'],
+      ['MODALITY_CONFIRMATION_GYM_STRENGTH', 'crossfit', 'CROSSFIT'],
+      ['MODALITY_CONFIRMATION_CROSSFIT', 'isso mesmo', 'CROSSFIT'],
+      ['MODALITY_CONFIRMATION_HOME_WORKOUT', 'corrida', 'RUNNING'],
     ])(
       '%s answer "%s" saves %s on the owner profile and resumes the request',
       async (kind, answer, value) => {

@@ -8,6 +8,9 @@ import type {
   ProfileAcquisitionField,
 } from '../coach-adaptive-profile-collector.contract';
 import {
+  modalityAcceptedByYes,
+  modalityPromptKind,
+  type ModalityPromptKind,
   ProfileQuestionKind,
   ProfileQuestionReason,
   ProfileQuestionSpecification,
@@ -176,6 +179,12 @@ export class ProfileQuestionSpecificationService {
         : 'MISSING_CONTEXTUAL_FIELD';
     if (candidate.reason === 'PROFILE_RUNNING_CONFIRMATION')
       return this.forModalityPrompt('RUNNING_MODALITY_CONFIRMATION');
+    if (candidate.reason === 'PROFILE_MODALITY_CONFIRMATION')
+      return decision.profileModalityToConfirm
+        ? this.forModalityPrompt(
+            `MODALITY_CONFIRMATION_${decision.profileModalityToConfirm}`,
+          )
+        : null;
     if (candidate.reason === 'RUNNING_CAPACITY_ZERO_WALKING_OFFER')
       return this.forModalityPrompt('WALKING_OFFER');
     return this.forField(field, reason);
@@ -186,15 +195,14 @@ export class ProfileQuestionSpecificationService {
     field: CoachProfileAcquisitionField,
     questionKind: string,
   ): ProfileQuestionSpecification {
-    return field === CoachProfileAcquisitionField.TRAINING_MODALITY &&
-      (questionKind === 'RUNNING_MODALITY_CONFIRMATION' ||
-        questionKind === 'WALKING_OFFER')
-      ? this.forModalityPrompt(questionKind)
+    const prompt = modalityPromptKind(questionKind);
+    return field === CoachProfileAcquisitionField.TRAINING_MODALITY && prompt
+      ? this.forModalityPrompt(prompt)
       : this.forField(field, 'MISSING_CONTEXTUAL_FIELD');
   }
 
   private forModalityPrompt(
-    questionKind: 'RUNNING_MODALITY_CONFIRMATION' | 'WALKING_OFFER',
+    questionKind: ModalityPromptKind,
   ): ProfileQuestionSpecification {
     const base = this.forField(
       CoachProfileAcquisitionField.TRAINING_MODALITY,
@@ -305,7 +313,8 @@ export class ProfileQuestionRealizerService {
           ? 'Seu perfil está como corrida. Quer um treino de corrida? Se preferir, diga: academia, crossfit ou treino em casa.'
           : specification.questionKind === 'WALKING_OFFER'
             ? 'Para começar a correr com segurança, posso montar um plano de caminhada progressiva. Quer?'
-            : TEMPLATE[specification.field],
+            : (modalityConfirmationText(specification.questionKind) ??
+              TEMPLATE[specification.field]),
     });
   }
 
@@ -334,4 +343,28 @@ export class ProfileQuestionRealizerService {
     }
     return String(value).slice(0, 400);
   }
+}
+
+const MODALITY_WORDS: Readonly<
+  Record<string, { readonly label: string; readonly offer: string }>
+> = Object.freeze({
+  GYM_STRENGTH: { label: 'academia', offer: 'um treino de academia' },
+  HOME_WORKOUT: { label: 'treino em casa', offer: 'um treino em casa' },
+  CROSSFIT: { label: 'crossfit', offer: 'um treino de crossfit' },
+  CYCLING: { label: 'bike', offer: 'um treino de bike' },
+  WALKING: { label: 'caminhada', offer: 'um treino de caminhada' },
+  GENERAL_FITNESS: { label: 'treino funcional', offer: 'um treino funcional' },
+});
+
+/** Generic request with a saved modality: name it, ask, and offer the others. */
+function modalityConfirmationText(questionKind: string): string | null {
+  const kind = modalityPromptKind(questionKind);
+  if (!kind || kind === 'RUNNING_MODALITY_CONFIRMATION' || kind === 'WALKING_OFFER')
+    return null;
+  const saved = MODALITY_WORDS[modalityAcceptedByYes(kind)];
+  if (!saved) return null;
+  const others = ['academia', 'crossfit', 'corrida na rua', 'treino em casa'].filter(
+    (option) => option !== saved.label,
+  );
+  return `Seu perfil está como ${saved.label}. Quer ${saved.offer}? Se preferir, diga: ${others.slice(0, -1).join(', ')} ou ${others.at(-1)}.`;
 }

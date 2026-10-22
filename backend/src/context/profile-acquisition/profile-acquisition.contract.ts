@@ -6,6 +6,10 @@ import {
   CoachProfileValueStatus,
   CoachProfileValueType,
 } from '@prisma/client';
+import {
+  CONFIRMABLE_PROFILE_MODALITIES,
+  type ConfirmableProfileModality,
+} from '../coach-adaptive-profile-collector.contract';
 
 export const PROFILE_ACQUISITION_MODE = {
   OFF: 'OFF',
@@ -189,7 +193,37 @@ export type ProfileQuestionKind =
   /** TRAINING_MODALITY: confirm a RUNNING that only exists in the profile. */
   | 'RUNNING_MODALITY_CONFIRMATION'
   /** TRAINING_MODALITY: running capacity is 0; "sim" accepts walking. */
-  | 'WALKING_OFFER';
+  | 'WALKING_OFFER'
+  /** TRAINING_MODALITY: a generic request confirms the saved modality; "sim" keeps it. */
+  | ModalityConfirmationKind;
+export type ModalityConfirmationKind =
+  `MODALITY_CONFIRMATION_${ConfirmableProfileModality}`;
+export type ModalityPromptKind =
+  | 'RUNNING_MODALITY_CONFIRMATION'
+  | 'WALKING_OFFER'
+  | ModalityConfirmationKind;
+
+/** The forced TRAINING_MODALITY questions, restored from the stored cycle kind. */
+export function modalityPromptKind(kind: string): ModalityPromptKind | null {
+  if (kind === 'RUNNING_MODALITY_CONFIRMATION' || kind === 'WALKING_OFFER')
+    return kind;
+  const modality = kind.startsWith('MODALITY_CONFIRMATION_')
+    ? kind.slice('MODALITY_CONFIRMATION_'.length)
+    : null;
+  return modality &&
+    (CONFIRMABLE_PROFILE_MODALITIES as readonly string[]).includes(modality)
+    ? (kind as ModalityConfirmationKind)
+    : null;
+}
+
+/** The saved TRAINING_MODALITY value that a plain "sim" accepts for this question. */
+export function modalityAcceptedByYes(kind: ModalityPromptKind): string {
+  return kind === 'WALKING_OFFER'
+    ? 'WALKING'
+    : kind === 'RUNNING_MODALITY_CONFIRMATION'
+      ? 'RUNNING'
+      : kind.slice('MODALITY_CONFIRMATION_'.length);
+}
 export type ProfileResponseType =
   | 'OPTION'
   | 'OPTION_LIST'

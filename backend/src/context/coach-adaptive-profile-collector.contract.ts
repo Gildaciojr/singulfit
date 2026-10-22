@@ -75,9 +75,27 @@ export interface ProfileAcquisitionConversationContext {
    * confirm a profile-only RUNNING, or offer walking when capacity is 0.
    */
   readonly runningModalityPrompt?: RunningModalityPrompt;
+  /** Saved non-running modality to confirm when the request names none. */
+  readonly profileModalityToConfirm?: ConfirmableProfileModality;
 }
 
-export type RunningModalityPrompt = 'CONFIRM_PROFILE_RUNNING' | 'OFFER_WALKING';
+export type RunningModalityPrompt =
+  | 'CONFIRM_PROFILE_RUNNING'
+  | 'OFFER_WALKING'
+  /** Generic request with a saved non-running modality: ask, never assume. */
+  | 'CONFIRM_PROFILE_MODALITY';
+
+/** Saved TRAINING_MODALITY values confirmed by MODALITY_CONFIRMATION_<value>. */
+export const CONFIRMABLE_PROFILE_MODALITIES = [
+  'GYM_STRENGTH',
+  'HOME_WORKOUT',
+  'CYCLING',
+  'CROSSFIT',
+  'WALKING',
+  'GENERAL_FITNESS',
+] as const;
+export type ConfirmableProfileModality =
+  (typeof CONFIRMABLE_PROFILE_MODALITIES)[number];
 
 export const PROFILE_ACQUISITION_FIELD = {
   DISPLAY_NAME: 'DISPLAY_NAME',
@@ -207,6 +225,7 @@ export type ProfileAcquisitionReason =
   | 'RECENTLY_ASKED_COOLDOWN'
   | 'RECENTLY_DECLINED_COOLDOWN'
   | 'PROFILE_RUNNING_CONFIRMATION'
+  | 'PROFILE_MODALITY_CONFIRMATION'
   | 'RUNNING_CAPACITY_ZERO_WALKING_OFFER';
 
 export interface ProfileAcquisitionCandidate {
@@ -242,6 +261,8 @@ export interface ProfileAcquisitionDecision {
   readonly orderedCandidates: readonly ProfileAcquisitionCandidate[];
   readonly readiness: readonly ProfileAcquisitionPlanReadiness[];
   readonly reason: ProfileAcquisitionDecisionReason;
+  /** Present when the selected candidate is PROFILE_MODALITY_CONFIRMATION. */
+  readonly profileModalityToConfirm?: ConfirmableProfileModality;
 }
 
 export interface CoachAdaptiveProfileCollectorInput {
