@@ -16,6 +16,8 @@ import { NutritionVisionService } from '../nutrition/nutrition-vision.service';
 import { ResponseBuilderService } from '../responses/response-builder.service';
 import { PagBankWebhookService } from '../webhooks/pagbank-webhook.service';
 import { INTERNAL_EVENT } from './event-bus.constants';
+import { DeliveryDeferredError } from './delivery-pending.error';
+import { COACH_PROACTIVE_SOURCE } from '../automation/coach-proactive.contract';
 import { EventHandlerRegistry } from './event-handler.registry';
 import { IntegrationEventHandlersService } from './integration-event-handlers.service';
 import { SubscriptionLifecycleService } from '../subscriptions/subscription-lifecycle.service';
@@ -1181,6 +1183,19 @@ describe('IntegrationEventHandlersService', () => {
       'part-2',
     ]);
     expect(subject.acquisition.afterCoachResponseSent).toHaveBeenCalledTimes(1);
+  });
+  it('keeps the trigger of a postponed proactive send instead of losing it (B2, 22/10)', async () => {
+    const until = new Date(Date.now() + 3_600_000);
+    const send = jest.fn().mockResolvedValue({
+      id: 'proactive-id',
+      status: 'PENDING',
+      scheduledFor: until,
+      context: { source: COACH_PROACTIVE_SOURCE },
+    });
+    const subject = automationBatch(send);
+    await expect(
+      subject.handler(subject.event(['proactive-id'])),
+    ).rejects.toBeInstanceOf(DeliveryDeferredError);
   });
   it.each(['SENDING', 'PENDING', 'FAILED'])(
     'does not overtake an unconfirmed predecessor returned as %s',

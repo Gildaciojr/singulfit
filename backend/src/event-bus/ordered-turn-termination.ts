@@ -1,5 +1,6 @@
 import type { OutboxEvent, Prisma } from '@prisma/client';
 import { INTERNAL_EVENT } from './event-bus.constants';
+import { scheduleDirectNotice } from './direct-notice';
 
 export const ORDERED_TURN_TERMINATED_SOURCE = 'ORDERED_TURN_TERMINATED';
 export const ORDERED_TURN_TERMINATED_NOTICE =
@@ -86,54 +87,20 @@ export async function terminateOrderedTurn(
   return null;
 }
 
-async function scheduleTerminalNotice(
+function scheduleTerminalNotice(
   transaction: Prisma.TransactionClient,
   userId: string,
   conversationId: string,
   terminatedEventId: string,
   at: Date,
 ): Promise<boolean> {
-  const existing = await transaction.scheduledMessage.findFirst({
-    where: {
-      userId,
-      context: { path: ['terminatedEventId'], equals: terminatedEventId },
-    },
-    select: { id: true },
+  return scheduleDirectNotice(transaction, {
+    userId,
+    conversationId,
+    content: ORDERED_TURN_TERMINATED_NOTICE,
+    source: ORDERED_TURN_TERMINATED_SOURCE,
+    dedupeKey: 'terminatedEventId',
+    dedupeValue: terminatedEventId,
+    at,
   });
-  if (existing) return true;
-  const rule = await transaction.automationRule.findUnique({
-    where: { code: 'DAILY_COACH' },
-  });
-  // Without the delivery rule the turn is still closed; the audit records it.
-  if (!rule?.enabled) return false;
-  await transaction.userAutomationPreference.upsert({
-    where: { userId },
-    update: {},
-    create: { userId },
-  });
-  const scheduled = await transaction.scheduledMessage.create({
-    data: {
-      userId,
-      conversationId,
-      automationRuleId: rule.id,
-      scheduledFor: at,
-      content: ORDERED_TURN_TERMINATED_NOTICE,
-      context: { source: ORDERED_TURN_TERMINATED_SOURCE, terminatedEventId },
-    },
-  });
-  await transaction.outboxEvent.create({
-    data: {
-      eventType: INTERNAL_EVENT.AUTOMATION_TRIGGERED,
-      aggregateType: 'SCHEDULED_MESSAGE',
-      aggregateId: scheduled.id,
-      payload: {
-        scheduledMessageId: scheduled.id,
-        userId,
-        automationRuleId: rule.id,
-      },
-      availableAt: at,
-      createdAt: new Date(),
-    },
-  });
-  return true;
 }

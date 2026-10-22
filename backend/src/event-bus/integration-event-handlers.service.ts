@@ -13,14 +13,20 @@ import { NutritionVisionService } from '../nutrition/nutrition-vision.service';
 import { NutritionService } from '../nutrition/nutrition.service';
 import { ResponseBuilderService } from '../responses/response-builder.service';
 import { CoachCommandService } from '../automation/coach-command.service';
-import { AutomationService } from '../automation/automation.service';
+import {
+  AutomationService,
+  CONTROLLED_OUTREACH_SOURCES,
+} from '../automation/automation.service';
 import { ActivationJourneyService } from '../activation/activation-journey.service';
 import { ActivationOnboardingService } from '../activation/activation-onboarding.service';
 import { ACTIVATION_ONBOARDING_PROFILE_SOURCE_KEY } from '../activation/activation-onboarding.constants';
 import { PagBankWebhookService } from '../webhooks/pagbank-webhook.service';
 import { INTERNAL_EVENT } from './event-bus.constants';
 import { EventHandlerRegistry } from './event-handler.registry';
-import { DeliveryPendingError } from './delivery-pending.error';
+import {
+  DeliveryDeferredError,
+  DeliveryPendingError,
+} from './delivery-pending.error';
 import { ProfileAcquisitionInternalRolloutService } from '../context/profile-acquisition/profile-acquisition-internal-rollout.service';
 import { SubscriptionLifecycleService } from '../subscriptions/subscription-lifecycle.service';
 import { CoachProactiveResponseService } from '../automation/coach-proactive-response.service';
@@ -335,6 +341,20 @@ export class IntegrationEventHandlersService implements OnModuleInit {
     for (const id of ids) {
       if (typeof id !== 'string') throw new Error('ID de automação inválido');
       sent = await this.automationService.sendScheduledMessage(id);
+      // B2: a postponed send keeps its trigger for the new time instead of
+      // closing the event and leaving the message PENDING forever.
+      if (
+        sent.status === ScheduledMessageStatus.PENDING &&
+        sent.scheduledFor instanceof Date &&
+        sent.scheduledFor.getTime() > Date.now() &&
+        typeof sent.context === 'object' &&
+        sent.context !== null &&
+        !Array.isArray(sent.context) &&
+        (CONTROLLED_OUTREACH_SOURCES as readonly unknown[]).includes(
+          sent.context.source,
+        )
+      )
+        throw new DeliveryDeferredError(sent.id, sent.scheduledFor);
       const context = sent.context;
       const legacyMultipart =
         typeof context === 'object' &&

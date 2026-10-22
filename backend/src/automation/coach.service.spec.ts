@@ -358,7 +358,7 @@ describe('CoachService', () => {
     });
 
     expect(result?.content).toBe(
-      'Oi, Gildácio! Como está sua hidratação hoje? Quanto você já conseguiu beber?',
+      'Oi, Gildácio! Como está sua hidratação hoje, quanto você já conseguiu beber?',
     );
     expect(result?.content).not.toContain('atleta');
     expect(result?.operationKey).toBe(
@@ -400,7 +400,7 @@ describe('CoachService', () => {
     });
 
     expect(result?.content).toBe(
-      'Oi, SingulFit! Conseguiu fazer a sessão 2 — Costas e bíceps hoje? Como foi?',
+      'Oi, SingulFit! Conseguiu fazer a sessão 2 — Costas e bíceps hoje? Me conta como foi.',
     );
     expect(result?.context).toEqual({
       workoutPlanId: 'workout-plan-id',

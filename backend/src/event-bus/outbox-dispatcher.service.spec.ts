@@ -4,7 +4,10 @@ import { OutboxDispatcherService } from './outbox-dispatcher.service';
 import { OutboxService } from './outbox.service';
 import { INTERNAL_EVENT } from './event-bus.constants';
 import { DurableTextPendingError } from '../ai/durable-text-operation.contract';
-import { DeliveryPendingError } from './delivery-pending.error';
+import {
+  DeliveryDeferredError,
+  DeliveryPendingError,
+} from './delivery-pending.error';
 
 describe('OutboxDispatcherService', () => {
   it.each([
@@ -56,6 +59,30 @@ describe('OutboxDispatcherService', () => {
     ).drain();
     expect(outbox.markFailed).toHaveBeenCalledWith(claimed, failure);
     expect(outbox.deferDelivery).not.toHaveBeenCalled();
+  });
+  it('fires a deliberately postponed event again at its new time (B2, 22/10)', async () => {
+    const claimed = event();
+    const until = new Date(Date.now() + 3_600_000);
+    const registry = new EventHandlerRegistry();
+    registry.register(
+      claimed.eventType,
+      jest
+        .fn()
+        .mockRejectedValue(new DeliveryDeferredError('scheduled-id', until)),
+    );
+    const outbox = {
+      claimBatch: jest.fn().mockResolvedValue([claimed]),
+      markProcessed: jest.fn(),
+      markFailed: jest.fn(),
+      deferUntil: jest.fn().mockResolvedValue(true),
+    };
+    await new OutboxDispatcherService(
+      outbox as unknown as OutboxService,
+      registry,
+    ).drain();
+    expect(outbox.deferUntil).toHaveBeenCalledWith(claimed, until);
+    expect(outbox.markProcessed).not.toHaveBeenCalled();
+    expect(outbox.markFailed).not.toHaveBeenCalled();
   });
   it('defers async workout polling without failure or consuming the failure retry budget', async () => {
     const claimed = {

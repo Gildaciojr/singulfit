@@ -6,6 +6,8 @@ import {
 } from '@prisma/client';
 import { AUDIO_UNAVAILABLE_SOURCE } from '../audio/audio-notice.constants';
 import { UNSUPPORTED_MESSAGE_SOURCE } from '../evolution/unsupported-message.policy';
+import { ORDERED_TURN_TERMINATED_SOURCE } from '../event-bus/ordered-turn-termination';
+import { WORKOUT_GENERATION_ACK_SOURCE } from './workout-generation-acknowledgement';
 import { EvolutionGateway } from '../evolution/evolution.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -927,6 +929,64 @@ describe('AutomationService', () => {
     },
   );
 
+  // B2 (22/10): notices tied to a customer turn are requested replies.
+  it.each([
+    ['sends', { id: 'source-id' }, ScheduledMessageStatus.SENT, 1],
+    ['cancels for a turn it does not own', null, ScheduledMessageStatus.CANCELED, 0],
+  ] as const)(
+    '%s the workout generation acknowledgement with reminders off',
+    async (_name, source, status, sends) => {
+      const subject = createSubject({
+        dailyCoach: true,
+        outreach: true,
+        outreachSource: WORKOUT_GENERATION_ACK_SOURCE,
+        remindersEnabled: false,
+      });
+      Object.assign(subject.scheduledMessage.context, {
+        acknowledgedMessageId: 'source-id',
+      });
+      subject.transaction.message.findFirst.mockResolvedValue(source);
+      await expect(
+        subject.service.sendScheduledMessage(
+          'scheduled-id',
+          new Date('2026-06-10T13:00:00.000Z'),
+        ),
+      ).resolves.toEqual(expect.objectContaining({ status }));
+      expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
+    },
+  );
+
+  it.each([
+    ['sends', { id: 'dead-event' }, ScheduledMessageStatus.SENT, 1],
+    ['cancels without the dead event', null, ScheduledMessageStatus.CANCELED, 0],
+  ] as const)(
+    '%s the terminated-turn notice with reminders off',
+    async (_name, dead, status, sends) => {
+      const subject = createSubject({
+        dailyCoach: true,
+        outreach: true,
+        outreachSource: ORDERED_TURN_TERMINATED_SOURCE,
+        remindersEnabled: false,
+      });
+      Object.assign(subject.scheduledMessage.context, {
+        terminatedEventId: 'dead-event',
+      });
+      Object.assign(subject.transaction, {
+        outboxEvent: {
+          ...((subject.transaction as Record<string, unknown>).outboxEvent as object),
+          findFirst: jest.fn().mockResolvedValue(dead),
+        },
+      });
+      await expect(
+        subject.service.sendScheduledMessage(
+          'scheduled-id',
+          new Date('2026-06-10T13:00:00.000Z'),
+        ),
+      ).resolves.toEqual(expect.objectContaining({ status }));
+      expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
+    },
+  );
+
   it('cancels a stale renewal reminder after a new billing period is active', async () => {
     const subject = createSubject({
       subscriptionLifecycleNotice: true,
@@ -981,6 +1041,31 @@ describe('AutomationService', () => {
       }),
     );
   });
+
+  it.each([
+    ['cancels', new Date('2026-06-09T12:00:00.000Z'), ScheduledMessageStatus.CANCELED],
+    ['keeps', new Date('2026-06-10T12:00:00.000Z'), ScheduledMessageStatus.PENDING],
+  ] as const)(
+    '%s an outreach whose postponement crosses its 36 h relevance window (B2)',
+    async (_name, createdAt, status) => {
+      const subject = createSubject({ outreach: true, sentToday: 3 });
+      const loaded = (await subject.transaction.scheduledMessage.findUnique()) as object;
+      subject.transaction.scheduledMessage.findUnique.mockResolvedValue({
+        ...loaded,
+        createdAt,
+      });
+      await subject.service.sendScheduledMessage(
+        'scheduled-id',
+        new Date('2026-06-10T13:00:00.000Z'),
+      );
+      expect(subject.evolutionGateway.sendText).not.toHaveBeenCalled();
+      expect(subject.transaction.scheduledMessage.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status }),
+        }),
+      );
+    },
+  );
 
   it('shares the 180-minute cooldown across controlled outreach sources', async () => {
     const subject = createSubject({

@@ -2,7 +2,46 @@ import { AIJobStatus } from '@prisma/client';
 import {
   CoachProactiveRealizerService,
   PROACTIVE_OUTPUT_RULES,
+  proactiveTextIssue,
 } from './coach-proactive-realizer.service';
+
+describe('proactive text rules shared by generated text and fallbacks (B2, 22/10)', () => {
+  it.each([
+    ['', 'EMPTY'],
+    ['a'.repeat(321), 'TOO_LONG'],
+    ['Como foi seu dia? E o treino?', 'MULTIPLE_QUESTIONS'],
+    ['Registrei sua refeição de hoje.', 'SIDE_EFFECT_CLAIM'],
+    ['Seu treino foi atualizado para amanhã.', 'SIDE_EFFECT_CLAIM'],
+  ])('names the broken rule for "%s"', (text, issue) => {
+    expect(proactiveTextIssue(text)).toBe(issue);
+  });
+
+  it.each([
+    'Treino concluído hoje? Me conta como foi.',
+    'Sua refeição ficou registrada no app?',
+    'Oi! Como está sua hidratação hoje, quanto você já conseguiu beber?',
+  ])('accepts the legitimate question "%s"', (text) => {
+    expect(proactiveTextIssue(text)).toBeNull();
+  });
+
+  it('every fallback template obeys the rules imposed on generated text', () => {
+    const fallbacks = [
+      'Oi, Ana! Como você está começando o dia hoje?',
+      'Oi, Ana! Como está sua hidratação hoje, quanto você já conseguiu beber?',
+      'Oi, Ana! Como está indo seu plano alimentar hoje?',
+      'Oi, Ana! Como está sua alimentação hoje?',
+      'Oi, Ana! Já conseguiu almoçar e seguir o planejado?',
+      'Oi, Ana! Já conseguiu almoçar? Me conta como foi sua refeição.',
+      'Oi, Ana! Já jantou? Me conta como ficou sua alimentação hoje à noite.',
+      'Oi, Ana! Conseguiu fazer a sessão 2 — Costas e bíceps hoje? Me conta como foi.',
+      'Oi, Ana! Como foi seu treino hoje?',
+      'Oi, Ana! Como estão sua energia e sua rotina hoje?',
+    ];
+    expect(fallbacks.map((text) => [text, proactiveTextIssue(text)])).toEqual(
+      fallbacks.map((text) => [text, null]),
+    );
+  });
+});
 
 describe('CoachProactiveRealizerService', () => {
   const input = {

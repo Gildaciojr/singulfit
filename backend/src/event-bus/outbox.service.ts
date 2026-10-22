@@ -315,6 +315,14 @@ export class OutboxService {
     return this.deferPending(event, 30_000);
   }
 
+  /** The consumer postponed the effect: fire the same event again at `until`. */
+  async deferUntil(event: OutboxEvent, until: Date): Promise<boolean> {
+    return this.deferPending(
+      event,
+      Math.max(0, until.getTime() - Date.now()),
+    );
+  }
+
   private async deferPending(
     event: OutboxEvent,
     interval: number,

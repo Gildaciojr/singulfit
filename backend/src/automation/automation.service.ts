@@ -22,6 +22,8 @@ import {
 } from '@prisma/client';
 import { AUDIO_UNAVAILABLE_SOURCE } from '../audio/audio-notice.constants';
 import { UNSUPPORTED_MESSAGE_SOURCE } from '../evolution/unsupported-message.policy';
+import { ORDERED_TURN_TERMINATED_SOURCE } from '../event-bus/ordered-turn-termination';
+import { WORKOUT_GENERATION_ACK_SOURCE } from './workout-generation-acknowledgement';
 import { EvolutionGateway } from '../evolution/evolution.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -52,7 +54,7 @@ const AUTOMATION_CODES = new Set<string>(Object.values(AUTOMATION_RULE_CODES));
 export { COACH_PROACTIVE_RESPONSE_WINDOW_HOURS } from './coach-proactive.contract';
 export const COACH_RETENTION_SOURCE = 'COACH_RETENTION_V1';
 
-const CONTROLLED_OUTREACH_SOURCES = Object.freeze([
+export const CONTROLLED_OUTREACH_SOURCES = Object.freeze([
   COACH_PROACTIVE_SOURCE,
   COACH_RETENTION_SOURCE,
 ]);
@@ -62,6 +64,9 @@ type ScheduledMessageWithRule = Prisma.ScheduledMessageGetPayload<{
     automationRule: true;
   };
 }>;
+
+/** A proactive/retention send postponed beyond this age is no longer relevant. */
+export const CONTROLLED_OUTREACH_MAX_DEFERRAL_MS = 36 * 60 * 60 * 1_000;
 
 @Injectable()
 export class AutomationService {
@@ -785,6 +790,35 @@ export class AutomationService {
             select: { id: true },
           }));
 
+        // B2 (22/10): system notices tied to a customer turn are requested
+        // replies, not optional reminders; access is still checked below.
+        const requestedTurnNotice =
+          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          current.context !== null &&
+          typeof current.context === 'object' &&
+          !Array.isArray(current.context) &&
+          !!current.conversationId &&
+          ((current.context.source === WORKOUT_GENERATION_ACK_SOURCE &&
+            typeof current.context.acknowledgedMessageId === 'string' &&
+            !!(await transaction.message.findFirst({
+              where: {
+                id: current.context.acknowledgedMessageId,
+                conversationId: current.conversationId,
+                direction: 'INBOUND',
+                conversation: { userId: current.userId, status: 'ACTIVE' },
+              },
+              select: { id: true },
+            }))) ||
+            (current.context.source === ORDERED_TURN_TERMINATED_SOURCE &&
+              typeof current.context.terminatedEventId === 'string' &&
+              !!(await transaction.outboxEvent.findFirst({
+                where: {
+                  id: current.context.terminatedEventId,
+                  status: 'DEAD_LETTER',
+                },
+                select: { id: true },
+              }))));
+
         const requestedUnsupportedMessageNotice =
           current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
           current.context !== null &&
@@ -822,6 +856,7 @@ export class AutomationService {
             !requestedAudioClarification &&
             !requestedAudioUnavailableNotice &&
             !requestedUnsupportedMessageNotice &&
+            !requestedTurnNotice &&
             !this.isRuleEnabled(
               current.automationRule.code as AutomationRuleCode,
               preferences,
@@ -1093,13 +1128,25 @@ export class AutomationService {
             userPreferences,
           );
           if (deferredUntil > at) {
+            // B2 (22/10): the trigger fires again at deferredUntil; an outreach
+            // that could only go out after its relevance window is canceled,
+            // never delivered late (no bulk of stale reminders).
+            const stale =
+              current.createdAt instanceof Date &&
+              deferredUntil.getTime() - current.createdAt.getTime() >
+                CONTROLLED_OUTREACH_MAX_DEFERRAL_MS;
             const deferred = await transaction.scheduledMessage.update({
               where: { id: current.id },
-              data: {
-                status: ScheduledMessageStatus.PENDING,
-                scheduledFor: deferredUntil,
-                leaseExpiresAt: null,
-              },
+              data: stale
+                ? {
+                    status: ScheduledMessageStatus.CANCELED,
+                    leaseExpiresAt: null,
+                  }
+                : {
+                    status: ScheduledMessageStatus.PENDING,
+                    scheduledFor: deferredUntil,
+                    leaseExpiresAt: null,
+                  },
               include: { automationRule: true },
             });
             return { shouldSend: false as const, message: deferred };

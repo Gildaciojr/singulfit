@@ -4,7 +4,7 @@ import { EventHandlerRegistry } from './event-handler.registry';
 import { OutboxService } from './outbox.service';
 import { INTERNAL_EVENT } from './event-bus.constants';
 import { DurableTextPendingError } from '../ai/durable-text-operation.contract';
-import { DeliveryPendingError } from './delivery-pending.error';
+import { DeliveryDeferredError, DeliveryPendingError } from './delivery-pending.error';
 
 @Injectable()
 export class OutboxDispatcherService {
@@ -42,6 +42,10 @@ export class OutboxDispatcherService {
         this.logger.warn(`Lease perdido ao concluir evento ${event.id}`);
       }
     } catch (error: unknown) {
+      if (error instanceof DeliveryDeferredError) {
+        await this.outboxService.deferUntil(event, error.until);
+        return;
+      }
       if (error instanceof DeliveryPendingError) {
         // Bound polling; exhaustion retains operational dead-letter signaling
         // and audited manual retry instead of silently losing the input.

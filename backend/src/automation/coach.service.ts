@@ -346,20 +346,20 @@ export class CoachService {
       case COACH_PROACTIVE_INTENTS.GOOD_MORNING:
         return `${greeting} Como você está começando o dia hoje?`;
       case COACH_PROACTIVE_INTENTS.HYDRATION_CHECK:
-        return `${greeting} Como está sua hidratação hoje? Quanto você já conseguiu beber?`;
+        return `${greeting} Como está sua hidratação hoje, quanto você já conseguiu beber?`;
       case COACH_PROACTIVE_INTENTS.MEAL_PLAN_CHECK:
         return nutritionPlanAvailable
           ? `${greeting} Como está indo seu plano alimentar hoje?`
           : `${greeting} Como está sua alimentação hoje?`;
       case COACH_PROACTIVE_INTENTS.LUNCH_CHECK:
         return nutritionPlanAvailable
-          ? `${greeting} Já conseguiu almoçar? Como foi para seguir o planejado?`
-          : `${greeting} Já conseguiu almoçar? Como foi sua refeição?`;
+          ? `${greeting} Já conseguiu almoçar e seguir o planejado?`
+          : `${greeting} Já conseguiu almoçar? Me conta como foi sua refeição.`;
       case COACH_PROACTIVE_INTENTS.DINNER_CHECK:
-        return `${greeting} Já jantou? Como ficou sua alimentação hoje à noite?`;
+        return `${greeting} Já jantou? Me conta como ficou sua alimentação hoje à noite.`;
       case COACH_PROACTIVE_INTENTS.WORKOUT_CHECK:
         return workoutSession
-          ? `${greeting} Conseguiu fazer a sessão ${workoutSession.sequence} — ${workoutSession.label} hoje? Como foi?`
+          ? `${greeting} Conseguiu fazer a sessão ${workoutSession.sequence} — ${workoutSession.label} hoje? Me conta como foi.`
           : `${greeting} Como foi seu treino hoje?`;
       case COACH_PROACTIVE_INTENTS.DAILY_CHECK_IN:
         return `${greeting} Como estão sua energia e sua rotina hoje?`;

@@ -18,21 +18,40 @@ export const PROACTIVE_OUTPUT_RULES: readonly string[] = Object.freeze([
   'Não use markdown, listas, negrito nem links.',
 ]);
 
-/** Outreach has no mutation receipt. These claims cannot describe its effects. */
+/** Outreach has no mutation receipt. These claims cannot describe its effects.
+ * A question ("Treino concluído hoje?") asks about an effect; it never claims it. */
 export function hasProactiveSideEffectClaim(text: string): boolean {
-  return /\b(?:troquei|alterei|atualizei|mudei|salvei|registrei|criei|montei|conclu[ií]|registrad[oa]s?)\b|\b(?:foi|foram|est[aá]|est[aã]o)(?:\s+j[aá])?\s+(?:atualizad|alterad|modificad|trocad|salv|registrad|criad|montad|conclu[ií]d)[oa]s?\b|\b(?:treino|refei[cç][aã]o|an[aá]lise|meta)(?:\s+di[aá]ria)?\s+conclu[ií]d[oa]\b/iu.test(
-    text,
-  );
+  return text
+    .split(/(?<=[.!?])\s+/u)
+    .some(
+      (sentence) =>
+        !sentence.trim().endsWith('?') && SIDE_EFFECT_CLAIM.test(sentence),
+    );
+}
+
+const SIDE_EFFECT_CLAIM = /\b(?:troquei|alterei|atualizei|mudei|salvei|registrei|criei|montei|conclu[ií]|registrad[oa]s?)\b|\b(?:foi|foram|est[aá]|est[aã]o)(?:\s+j[aá])?\s+(?:atualizad|alterad|modificad|trocad|salv|registrad|criad|montad|conclu[ií]d)[oa]s?\b|\b(?:treino|refei[cç][aã]o|an[aá]lise|meta)(?:\s+di[aá]ria)?\s+conclu[ií]d[oa]\b/iu;
+
+export type ProactiveTextIssue =
+  | 'EMPTY'
+  | 'TOO_LONG'
+  | 'PUBLIC_BOUNDARY'
+  | 'MULTIPLE_QUESTIONS'
+  | 'SIDE_EFFECT_CLAIM';
+
+/** B2 (22/10): the specific rule a proactive text breaks; generated text and
+ * fallbacks are held to the same rules. Never logs the text itself. */
+export function proactiveTextIssue(text: string): ProactiveTextIssue | null {
+  if (text.length === 0) return 'EMPTY';
+  if (text.length > MAXIMUM_PROACTIVE_LENGTH) return 'TOO_LONG';
+  if ((text.match(/\?/gu) ?? []).length > 1) return 'MULTIPLE_QUESTIONS';
+  if (hasProactiveSideEffectClaim(text)) return 'SIDE_EFFECT_CLAIM';
+  if (new ConversationPublicAnswerBoundaryService().projectText(text) === null)
+    return 'PUBLIC_BOUNDARY';
+  return null;
 }
 
 export function isSafeProactiveText(text: string): boolean {
-  return (
-    text.length > 0 &&
-    text.length <= MAXIMUM_PROACTIVE_LENGTH &&
-    new ConversationPublicAnswerBoundaryService().projectText(text) !== null &&
-    (text.match(/\?/gu) ?? []).length <= 1 &&
-    !hasProactiveSideEffectClaim(text)
-  );
+  return proactiveTextIssue(text) === null;
 }
 
 @Injectable()
@@ -62,8 +81,10 @@ export class CoachProactiveRealizerService {
           jsonSchema: COACH_PROACTIVE_OUTREACH_PROMPT.schema,
           timeoutMs: 8_000,
         });
-        const text = this.output(response.outputText);
-        if (!text) throw new Error('COACH_PROACTIVE_INVALID_OUTPUT');
+        const output = this.output(response.outputText);
+        if (typeof output !== 'string')
+          throw new Error(`COACH_PROACTIVE_INVALID_OUTPUT:${output.issue}`);
+        const text = output;
         await this.prisma.$transaction((transaction) =>
           this.aiService.completeJobInTransaction(transaction, {
             userId: input.userId,
@@ -98,21 +119,32 @@ export class CoachProactiveRealizerService {
     });
   }
 
-  private output(value: string): string | null {
+  private output(
+    value: string,
+  ): string | { readonly issue: ProactiveTextIssue | 'UNPARSEABLE' | 'MISSING_TEXT' } {
+    let parsed: unknown;
     try {
-      return this.text(JSON.parse(value) as unknown);
+      parsed = JSON.parse(value) as unknown;
     } catch {
-      return null;
+      return { issue: 'UNPARSEABLE' };
     }
+    return this.validated(parsed);
   }
 
   private text(value: unknown): string | null {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      return null;
-    }
+    const result = this.validated(value);
+    return typeof result === 'string' ? result : null;
+  }
+
+  private validated(
+    value: unknown,
+  ): string | { readonly issue: ProactiveTextIssue | 'MISSING_TEXT' } {
+    if (typeof value !== 'object' || value === null || Array.isArray(value))
+      return { issue: 'MISSING_TEXT' };
     const text = Reflect.get(value, 'text');
-    if (typeof text !== 'string') return null;
+    if (typeof text !== 'string') return { issue: 'MISSING_TEXT' };
     const normalized = text.replace(/\s+/gu, ' ').trim();
-    return isSafeProactiveText(normalized) ? normalized : null;
+    const issue = proactiveTextIssue(normalized);
+    return issue ? { issue } : normalized;
   }
 }
