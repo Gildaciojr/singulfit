@@ -40,7 +40,8 @@ describe('AutomationService', () => {
     const data = sent?.[0].data as
       | { responseExpiresAt: Date; sentAt: Date }
       | undefined;
-    expect(data?.responseExpiresAt.getTime() - data?.sentAt.getTime()).toBe(
+    if (!data) throw new Error('Expected persisted outreach delivery');
+    expect(data.responseExpiresAt.getTime() - data.sentAt.getTime()).toBe(
       24 * 60 * 60 * 1_000,
     );
   });

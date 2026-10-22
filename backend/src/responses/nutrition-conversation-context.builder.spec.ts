@@ -395,6 +395,7 @@ describe('NutritionConversationContextBuilder', () => {
 
   it('projects one compact longitudinal evolution signal', () => {
     const base = input();
+    if (!base.longitudinal) throw new Error('Expected longitudinal fixture');
     const result = new NutritionConversationContextBuilder().build({
       ...base,
       longitudinal: {
@@ -426,6 +427,7 @@ describe('NutritionConversationContextBuilder', () => {
 
   it('falls back to goal progression and safely omits absent longitudinal data', () => {
     const base = input();
+    if (!base.longitudinal) throw new Error('Expected longitudinal fixture');
     const progression = new NutritionConversationContextBuilder().build({
       ...base,
       longitudinal: {

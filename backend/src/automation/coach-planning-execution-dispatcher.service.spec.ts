@@ -61,6 +61,7 @@ describe('CoachPlanningExecutionDispatcherService', () => {
         generationInput: {
           userId: 'user-id',
           snapshot: routingSnapshot(),
+          decision: decision(CONVERSATION_GOAL.GENERATE_WORKOUT_PLAN),
           referenceDate: new Date(),
           recognizedContext: {
             availableTrainingDays: {
@@ -221,6 +222,8 @@ describe('CoachPlanningExecutionDispatcherService', () => {
           suppressNutritionShadow: false,
         },
         workoutV2: {
+          profileId: 'profile-id',
+          correlationId: 'correlation-id',
           generationInput: {
             userId: 'user-id',
             snapshot: routingSnapshot(),
@@ -243,12 +246,16 @@ describe('CoachPlanningExecutionDispatcherService', () => {
       legacyIntent: 'BOTH',
       decision: { ...decision(goal), canExecute: false },
       workoutV2: {
+        profileId: 'profile-id',
+        correlationId: 'correlation-id',
         generationInput: {
           userId: 'user-id',
           snapshot: routingSnapshot(),
         } as never,
       },
       nutritionV2: {
+        profileId: 'profile-id',
+        correlationId: 'correlation-id',
         generationInput: {
           userId: 'user-id',
           snapshot: routingSnapshot(),
@@ -270,12 +277,16 @@ describe('CoachPlanningExecutionDispatcherService', () => {
         legacyIntent: 'BOTH',
         decision: decision(goal),
         workoutV2: {
+          profileId: 'profile-id',
+          correlationId: 'correlation-id',
           generationInput: {
             userId: 'user-id',
             snapshot: routingSnapshot(),
           } as never,
         },
         nutritionV2: {
+          profileId: 'profile-id',
+          correlationId: 'correlation-id',
           generationInput: {
             userId: 'user-id',
             snapshot: routingSnapshot(),
@@ -303,6 +314,8 @@ describe('CoachPlanningExecutionDispatcherService', () => {
         suppressNutritionShadow: false,
       },
       workoutV2: {
+        profileId: 'profile-id',
+        correlationId: 'correlation-id',
         generationInput: {
           userId: 'user-id',
           snapshot: routingSnapshot(),

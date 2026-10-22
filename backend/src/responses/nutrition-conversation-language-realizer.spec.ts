@@ -107,7 +107,26 @@ function payload(): SanitizedConversationPayload {
   };
 }
 
-function completeOutput() {
+function completeOutput(): {
+  units: Array<{
+    blockKey: string;
+    decisionCodes: string[];
+    factKeys: string[];
+    text: string;
+    claims: {
+      numbers: number[];
+      foods: string[];
+      usesMemory: boolean;
+      usesRecommendation: boolean;
+    };
+  }>;
+  omittedUnits: Array<{
+    blockKey: string;
+    decisionCodes: string[];
+    factKeys: string[];
+    reason: string;
+  }>;
+} {
   return {
     units: [
       {
@@ -281,6 +300,23 @@ function realizer(response: ConversationAIResponse) {
 
 function reasoningEvidence(): ConversationReasoningEvidence {
   return {
+    application: {
+      nutrition: {
+        appliedToGeneration: false,
+        observedOnly: true,
+        unavailable: false,
+      },
+      workout: {
+        appliedToGeneration: false,
+        observedOnly: true,
+        unavailable: false,
+      },
+      longitudinal: {
+        appliedToGeneration: false,
+        observedOnly: false,
+        unavailable: true,
+      },
+    },
     summary: {
       goal: 'criar um plano alimentar',
       decision: 'apoiar desempenho',
@@ -352,8 +388,10 @@ describe('NutritionConversationLanguageRealizer', () => {
 
   it('rejects bureaucratic language even when the structured units are otherwise valid', async () => {
     const output = completeOutput();
-    output.units[1].text =
-      'Com base nos dados, o frango oferece cerca de 30 g de proteína.';
+    output.units[1] = {
+      ...output.units[1],
+      text: 'Com base nos dados, o frango oferece cerca de 30 g de proteína.',
+    };
     const target = realizer(success(output));
 
     const result = await target.service.realize(payload());
@@ -557,7 +595,7 @@ describe('NutritionConversationLanguageRealizer', () => {
       },
     };
     const output = completeOutput();
-    output.units[0].factKeys = ['facts.totalCalories'];
+    output.units[0] = { ...output.units[0], factKeys: ['facts.totalCalories'] };
 
     const result = await realizer(success(output)).service.realize(scoped);
 

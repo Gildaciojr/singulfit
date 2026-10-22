@@ -148,7 +148,8 @@ describe('NutritionConversationEpisodicMemoryCaptureEngine', () => {
     expect(
       protectedConstraints.every(
         (evidence) =>
-          evidence?.expiresAtLogical === undefined &&
+          evidence !== undefined &&
+          evidence.expiresAtLogical === undefined &&
           evidence.eligibleForConversation === false &&
           evidence.resumePolicy === 'NEVER',
       ),

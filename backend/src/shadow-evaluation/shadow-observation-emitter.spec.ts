@@ -331,7 +331,10 @@ describe('ShadowObservationEmitter', () => {
   }
 
   it('emits a complete sanitized envelope and discards the report', () => {
-    const evaluate = jest.fn<ShadowEvaluationPlatform['evaluate']>();
+    const evaluate = jest.fn<
+      ReturnType<ShadowEvaluationPlatform['evaluate']>,
+      Parameters<ShadowEvaluationPlatform['evaluate']>
+    >();
     evaluate.mockReturnValue(fixture<ShadowEvaluationReport>({ secret: true }));
     const emitter = new ShadowObservationEmitter({ evaluate });
 
@@ -413,7 +416,10 @@ describe('ShadowObservationEmitter', () => {
       auditPersisted: false,
     },
   ] as const)('skips non-completed pipeline result %#', (pipelineResult) => {
-    const evaluate = jest.fn<ShadowEvaluationPlatform['evaluate']>();
+    const evaluate = jest.fn<
+      ReturnType<ShadowEvaluationPlatform['evaluate']>,
+      Parameters<ShadowEvaluationPlatform['evaluate']>
+    >();
     const emitter = new ShadowObservationEmitter({ evaluate });
     const input = fixture<ShadowObservationEmitterInput>({
       ...completedInput(),
@@ -428,7 +434,10 @@ describe('ShadowObservationEmitter', () => {
   });
 
   it('isolates evaluation platform failures without mutating input', () => {
-    const evaluate = jest.fn<ShadowEvaluationPlatform['evaluate']>();
+    const evaluate = jest.fn<
+      ReturnType<ShadowEvaluationPlatform['evaluate']>,
+      Parameters<ShadowEvaluationPlatform['evaluate']>
+    >();
     evaluate.mockImplementation(() => {
       throw new Error('evaluation unavailable');
     });

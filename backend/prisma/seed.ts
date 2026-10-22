@@ -240,7 +240,12 @@ async function upsertActivePromptDefinition(definition: {
   readonly instructions: string;
   readonly capability: string;
   readonly model: string;
-  readonly schema: Prisma.InputJsonValue;
+  readonly schema:
+    | Prisma.InputJsonValue
+    | {
+        readonly name: string;
+        readonly schema: Readonly<Record<string, unknown>>;
+      };
 }) {
   await prisma.promptVersion.updateMany({
     where: {
@@ -263,7 +268,9 @@ async function upsertActivePromptDefinition(definition: {
       prompt: definition.instructions,
       capability: definition.capability,
       model: definition.model,
-      jsonSchema: definition.schema,
+      jsonSchema: JSON.parse(
+        JSON.stringify(definition.schema),
+      ) as Prisma.InputJsonValue,
       isActive: true,
     },
     create: {
@@ -272,7 +279,9 @@ async function upsertActivePromptDefinition(definition: {
       prompt: definition.instructions,
       capability: definition.capability,
       model: definition.model,
-      jsonSchema: definition.schema,
+      jsonSchema: JSON.parse(
+        JSON.stringify(definition.schema),
+      ) as Prisma.InputJsonValue,
       isActive: true,
     },
   });

@@ -39,6 +39,7 @@ describe('ConversationRuntimeIntegrationService', () => {
       isOfficiallyEligible: jest.fn().mockReturnValue(options.eligible ?? true),
     };
     const evaluation: ConversationRuntimeEvaluation = {
+      humanContext: null,
       summary: {
         status: 'OFFICIAL_CANDIDATE',
         mode: options.mode,
@@ -134,7 +135,7 @@ describe('ConversationRuntimeIntegrationService', () => {
     expect(subject.bridge.execute).toHaveBeenCalledTimes(1);
     expect(subject.bridge.execute).toHaveBeenCalledWith(
       expect.objectContaining({}),
-      undefined,
+      null,
       expect.objectContaining({
         userId: 'user-id',
         conversationId: 'conversation-id',

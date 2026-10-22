@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import {
+  type CoachProfileAcquisitionCycle,
   CoachProfileAcquisitionCycleStatus,
   CoachProfileAcquisitionField,
   CoachProfileConfirmationState,
@@ -62,7 +63,14 @@ describe('Structured profile acquisition persistence', () => {
           },
         ),
         create: jest.fn(
-          ({ data }: { data: Omit<CoachProfileAcquisitionCycle, 'id' | 'createdAt' | 'updatedAt'> }) => {
+          ({
+            data,
+          }: {
+            data: Omit<
+              CoachProfileAcquisitionCycle,
+              'id' | 'createdAt' | 'updatedAt'
+            >;
+          }) => {
             const record: CoachProfileAcquisitionCycle = {
               ...data,
               id: `cycle-${records.length + 1}`,
@@ -691,7 +699,14 @@ describe('Structured profile acquisition persistence', () => {
     ],
   ] as const)(
     'keeps %s same-value mutation semantically correct',
-    async (_caseName, field, rawAnswer, status, confirmationState, expectedStatus) => {
+    async (
+      _caseName,
+      field,
+      rawAnswer,
+      status,
+      confirmationState,
+      expectedStatus,
+    ) => {
       const test = await subject();
       const answer = test.recognizer.recognize(
         test.questions.forField(field, 'MISSING_CONTEXTUAL_FIELD'),
@@ -705,10 +720,15 @@ describe('Structured profile acquisition persistence', () => {
         sourceOperationKey: `initial-${field}`,
         reason: 'INITIAL_ANSWER',
       });
-      if (!initial) throw new Error('Expected valid mutation command');
-      await test.mutations.execute({ ...initial, status, confirmation: confirmationState });
-      const initialCreate = test.tx.coachProfileFieldValue.create.mock.calls[0][0]
-        .data;
+      if (!initial || initial.action !== 'SET')
+        throw new Error('Expected a value-setting mutation command');
+      await test.mutations.execute({
+        ...initial,
+        status,
+        confirmation: confirmationState,
+      });
+      const initialCreate =
+        test.tx.coachProfileFieldValue.create.mock.calls[0][0].data;
       test.tx.coachProfileFieldValue.findFirst.mockResolvedValue({
         id: 'current-id',
         status,
@@ -757,39 +777,42 @@ describe('Structured profile acquisition persistence', () => {
   it.each([
     CoachProfileAcquisitionCycleStatus.ASKED,
     CoachProfileAcquisitionCycleStatus.CONFIRMATION_PENDING,
-  ])('expires active %s cycles at the reference-date boundary', async (status) => {
-    const test = await subject();
-    test.tx.coachProfileAcquisitionCycle.findFirst.mockResolvedValue({
-      id: 'active-id',
-      field: CoachProfileAcquisitionField.PHYSICAL_LIMITATIONS,
-      status,
-      active: true,
-      confirmationState: CoachProfileConfirmationState.PENDING,
-      expiresAt: new Date(referenceDate),
-    });
+  ])(
+    'expires active %s cycles at the reference-date boundary',
+    async (status) => {
+      const test = await subject();
+      test.tx.coachProfileAcquisitionCycle.findFirst.mockResolvedValue({
+        id: 'active-id',
+        field: CoachProfileAcquisitionField.PHYSICAL_LIMITATIONS,
+        status,
+        active: true,
+        confirmationState: CoachProfileConfirmationState.PENDING,
+        expiresAt: new Date(referenceDate),
+      });
 
-    await test.cycles.expireActiveIfNeeded({
-      userId: 'user-id',
-      referenceDate,
-      resultCode: 'EXPIRED:request-token',
-    });
-
-    expect(test.tx.coachProfileAcquisitionCycle.update).toHaveBeenCalledWith({
-      where: { id: 'active-id' },
-      data: {
-        active: false,
-        status: CoachProfileAcquisitionCycleStatus.EXPIRED,
-        completedAt: new Date(referenceDate),
+      await test.cycles.expireActiveIfNeeded({
+        userId: 'user-id',
+        referenceDate,
         resultCode: 'EXPIRED:request-token',
-      },
-    });
-    expect(test.tx.auditLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        action: 'PROFILE_ACQUISITION_CYCLE_COMPLETED',
-        entityId: 'active-id',
-      }),
-    });
-  });
+      });
+
+      expect(test.tx.coachProfileAcquisitionCycle.update).toHaveBeenCalledWith({
+        where: { id: 'active-id' },
+        data: {
+          active: false,
+          status: CoachProfileAcquisitionCycleStatus.EXPIRED,
+          completedAt: new Date(referenceDate),
+          resultCode: 'EXPIRED:request-token',
+        },
+      });
+      expect(test.tx.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'PROFILE_ACQUISITION_CYCLE_COMPLETED',
+          entityId: 'active-id',
+        }),
+      });
+    },
+  );
 
   it('serializes concurrent expiry of the live confirmation-pending fixture', async () => {
     const test = statefulCycleSubject(statefulCycle());

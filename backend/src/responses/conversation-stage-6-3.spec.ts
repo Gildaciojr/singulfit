@@ -1,3 +1,4 @@
+import { DEFAULT_NUTRITION_CONVERSATION_COACH_STYLE } from './nutrition-conversation-coach-style.engine';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuthorizedFactSource } from './conversation-authorized-facts.contract';
@@ -46,6 +47,8 @@ function payload(): SanitizedConversationPayload {
       'PROVIDE_RECOMMENDATION',
     ],
     structure: {
+      dialogueProfile: 'ACKNOWLEDGE_AND_ADJUST',
+      centralIntent: 'ADJUST',
       blocks: [
         {
           key: 'block-1-primary-observation',
@@ -88,6 +91,7 @@ function payload(): SanitizedConversationPayload {
       paragraphCount: 3,
     },
     style: {
+      coach: DEFAULT_NUTRITION_CONVERSATION_COACH_STYLE,
       communication: 'FRIENDLY',
       coaching: 'MOTIVATIONAL',
       tone: 'MODERATE',
@@ -99,10 +103,14 @@ function payload(): SanitizedConversationPayload {
       maximumEmojiCount: 0,
       maximumQuestions: 0,
       maximumActions: 1,
+      maximumFacts: 7,
+      maximumBlocks: 4,
+      maximumParagraphs: 3,
     },
     policies: {
       estimateQualificationRequired: true,
       emojiAllowed: false,
+      closingRequirement: 'OPTIONAL',
     },
   };
 }

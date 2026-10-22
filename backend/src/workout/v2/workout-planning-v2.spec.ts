@@ -41,6 +41,9 @@ import {
 import { WorkoutPlanningContextBuilder } from './workout-planning-context.builder';
 import type {
   WorkoutEquipment,
+  WorkoutEnvironment,
+  WorkoutObjective,
+  WorkoutMuscleFocus,
   WorkoutPlanningContext,
   WorkoutRecognizedContext,
 } from './workout-planning-context.contract';
@@ -68,8 +71,10 @@ describe('Workout Planning Engine V2', () => {
       value,
       sources: Object.freeze([COACH_PROFILE_DATA_SOURCE.USER]),
     });
-  const unknown = <T>(): CoachProfileDatum<T> =>
-    Object.freeze({ status: 'UNKNOWN', sources: Object.freeze([]) });
+  const unknown = <T>(): Extract<
+    CoachProfileDatum<T>,
+    { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+  > => Object.freeze({ status: 'UNKNOWN', sources: Object.freeze([]) });
 
   function snapshot(limitations: readonly string[] = []): CoachProfileSnapshot {
     return Object.freeze({
@@ -140,7 +145,11 @@ describe('Workout Planning Engine V2', () => {
         nutritionEvolution: unknown(),
         coachAdaptation: unknown(),
       },
-      plans: { currentDiet: unknown(), currentWorkout: unknown() },
+      plans: {
+        currentNutritionPlan: unknown(),
+        currentDiet: unknown(),
+        currentWorkout: unknown(),
+      },
       conversation: {
         preferredLanguage: known('pt-BR'),
         timezone: known('America/Sao_Paulo'),
@@ -150,7 +159,7 @@ describe('Workout Planning Engine V2', () => {
         classifiedGoal: unknown(),
         memorySummaries: unknown(),
       },
-      completion: { overall: 'PARTIAL', sections: Object.freeze([]) },
+      completion: { overall: 'PARTIAL' as const, sections: Object.freeze([]) },
       conflicts: Object.freeze([]),
       referenceDate: referenceDate.toISOString(),
     });
@@ -189,17 +198,11 @@ describe('Workout Planning Engine V2', () => {
       experience?: 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
       frequency?: number;
       duration?: number;
-      environment?: NonNullable<
-        WorkoutRecognizedContext['environment']
-      >['value'];
-      objective?: NonNullable<WorkoutRecognizedContext['objective']>['value'];
-      secondaryObjectives?: readonly NonNullable<
-        WorkoutRecognizedContext['objective']
-      >['value'][];
+      environment?: WorkoutEnvironment;
+      objective?: WorkoutObjective;
+      secondaryObjectives?: readonly WorkoutObjective[];
       conditioning?: 'LOW' | 'MODERATE' | 'HIGH';
-      muscleFocus?: NonNullable<
-        WorkoutRecognizedContext['muscleFocus']
-      >['value'];
+      muscleFocus?: readonly WorkoutMuscleFocus[];
       targetDistanceKm?: number;
       currentRunningDistanceKm?: number;
       safety?: readonly WorkoutSafetyFlag[];
@@ -420,7 +423,7 @@ describe('Workout Planning Engine V2', () => {
       progression: Object.freeze([
         {
           ruleKey: 'rule-1',
-          state: 'PROGRESS',
+          state: 'PROGRESS' as const,
           conditionCode: 'SESSIONS_COMPLETED_WITH_EXPECTED_EFFORT',
           actionCode: 'CHANGE_ONE_VARIABLE',
           maximumChangePercent:
@@ -1171,7 +1174,7 @@ describe('Workout Planning Engine V2', () => {
                 {
                   ...first,
                   name: 'Snatch pesado',
-                  equipment: ['BARBELL'],
+                  equipment: ['BARBELL' as const],
                   kind: 'TIMED' as const,
                   durationSeconds: 60,
                   workSeconds: 30,
@@ -2044,7 +2047,7 @@ describe('Workout Planning Engine V2', () => {
     expect(WORKOUT_PLANNING_V2_PROMPT_V9.instructions).toContain(
       'não um treino previamente decidido',
     );
-    const schema = WORKOUT_PLANNING_V2_PROMPT_V9.schema.schema as {
+    const schema = WORKOUT_PLANNING_V2_PROMPT_V9.schema.schema as unknown as {
       properties: {
         sessions: {
           items: {

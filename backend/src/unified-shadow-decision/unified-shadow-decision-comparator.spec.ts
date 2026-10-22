@@ -75,7 +75,7 @@ describe('Unified Shadow Decision adapters and comparator', () => {
       },
       metadata: {
         schemaVersion: 1,
-        strategyVersion: '2026.07.1',
+        strategyVersion: '2026.08.1',
         knowledgeCatalogVersion: '2026.07.1',
         sourcePackageIds: [],
         conversationGoal: CONVERSATION_GOAL.GENERATE_DIET_PLAN,
@@ -118,7 +118,7 @@ describe('Unified Shadow Decision adapters and comparator', () => {
       activeFactors: Array.from(
         { length: overrides.factorCount ?? 0 },
         (_item, index) => ({
-          packageId: 'adherence' as const,
+          packageId: 'ADHERENCE' as const,
           factorCode: `FACTOR_${index}`,
           polarity: 'POSITIVE' as const,
           priority: 'MEDIUM' as const,
@@ -199,6 +199,10 @@ describe('Unified Shadow Decision adapters and comparator', () => {
       schemaVersion: 2,
       artifactType: WORKOUT_ARTIFACT_TYPE.POINT_GUIDANCE,
       modality: WORKOUT_MODALITY.GENERAL_FITNESS,
+      secondaryObjectives: [],
+      sessionFocuses: [],
+      recoveryGuidance: 'Respeite o descanso entre as sessões.',
+      muscleFocus: [],
       objective: { status: 'NOT_SET' },
       experience: { status: 'NOT_SET' },
       sessionCount: 0,

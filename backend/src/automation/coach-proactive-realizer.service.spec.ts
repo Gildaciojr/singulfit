@@ -151,7 +151,8 @@ describe('CoachProactiveRealizerService', () => {
 
       await expect(setup.service.realize(input)).resolves.toBe(input.fallback);
       expect(setup.aiService.runTextJob).toHaveBeenCalledTimes(
-        options.createFailure || options.status === AIJobStatus.PROCESSING
+        ('createFailure' in options && options.createFailure) ||
+          ('status' in options && options.status) === AIJobStatus.PROCESSING
           ? 0
           : 1,
       );
@@ -175,8 +176,9 @@ describe('CoachProactiveRealizerService', () => {
     await setup.service.realize(input);
 
     const sent = JSON.parse(
-      (setup.aiService.runTextJob.mock.calls[0] as [string, { input: string }])[1]
-        .input,
+      (
+        setup.aiService.runTextJob.mock.calls[0] as [string, { input: string }]
+      )[1].input,
     ) as { outputRules: string[] };
     expect(sent.outputRules).toEqual([...PROACTIVE_OUTPUT_RULES]);
     expect(sent.outputRules.join(' ')).toContain('no máximo uma pergunta');

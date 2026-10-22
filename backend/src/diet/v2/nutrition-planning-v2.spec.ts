@@ -1,3 +1,4 @@
+import type { NutritionPlanningGenerationResult } from './nutrition-planning-generation.contract';
 import { createHash } from 'node:crypto';
 import { BadGatewayException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -48,6 +49,14 @@ import {
   NUTRITION_PLANNING_V2_PROMPT_V1,
 } from './nutrition-planning-v2.prompt.definition';
 
+function generated(
+  result: NutritionPlanningGenerationResult,
+): Exclude<NutritionPlanningGenerationResult, { status: 'NO_GENERATION' }> {
+  if (result.status === 'NO_GENERATION')
+    throw new Error('Expected a generated nutrition fixture');
+  return result;
+}
+
 describe('Nutrition Planning Engine V2', () => {
   const referenceDate = new Date('2026-07-16T12:00:00.000Z');
 
@@ -59,7 +68,10 @@ describe('Nutrition Planning Engine V2', () => {
     });
   }
 
-  function unknown<T>(): CoachProfileDatum<T> {
+  function unknown<T>(): Extract<
+    CoachProfileDatum<T>,
+    { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+  > {
     return Object.freeze({ status: 'UNKNOWN', sources: Object.freeze([]) });
   }
 
@@ -179,6 +191,7 @@ describe('Nutrition Planning Engine V2', () => {
         coachAdaptation: unknown(),
       }),
       plans: Object.freeze({
+        currentNutritionPlan: unknown(),
         currentDiet: unknown(),
         currentWorkout: options.workout
           ? known(
@@ -1425,10 +1438,10 @@ describe('Nutrition Planning Engine V2', () => {
     const request = ai.runTextJob.mock.calls[0][1];
     const keyForVersion = (version: number) =>
       `nutrition-planning-v2:${createHash('sha256').update(`user-id:nutrition_planning_v2:${version}:${request.input}`).digest('hex')}`;
-    expect(result.operationKey).toBe(keyForVersion(2));
-    expect(result.operationKey).not.toBe(keyForVersion(1));
+    expect(generated(result).operationKey).toBe(keyForVersion(2));
+    expect(generated(result).operationKey).not.toBe(keyForVersion(1));
     expect(ai.createStandaloneJob).toHaveBeenCalledWith(
-      expect.objectContaining({ operationKey: result.operationKey }),
+      expect.objectContaining({ operationKey: generated(result).operationKey }),
     );
   });
   it('parses strict candidates and rejects malformed model output', () => {
@@ -1516,7 +1529,7 @@ describe('Nutrition Planning Engine V2', () => {
     const request = aiService.runTextJob.mock.calls[0][1];
     expect(request.input).not.toContain('user-id');
     expect(request.jsonSchema.name).toBe('nutrition_point_guidance_v1');
-    expect(result.completion).toEqual({
+    expect(generated(result).completion).toEqual({
       userId: 'user-id',
       aiJobId: 'job-id',
       jobType: AIJobType.DIET,
@@ -1760,7 +1773,7 @@ describe('Nutrition Planning Engine V2', () => {
       identity,
     );
 
-    expect(first.operationKey).toBe(continuationKey);
+    expect(generated(first).operationKey).toBe(continuationKey);
     expect(replay).toMatchObject({
       status: 'ALREADY_COMPLETED',
       aiJobId: 'job-id',
@@ -1920,6 +1933,17 @@ describe('Nutrition Planning Engine V2', () => {
     const reviewSnapshot: CoachProfileSnapshot = Object.freeze({
       ...snapshot(),
       plans: Object.freeze({
+        currentNutritionPlan: known(
+          Object.freeze({
+            implementation: 'V2',
+            id: 'persisted-plan-id',
+            title: plan.title,
+            objective: FitnessGoal.WEIGHT_LOSS,
+            status: 'ACTIVE',
+            artifactType: 'DAILY_STRUCTURE',
+            generatedAt: plan.generation.generatedAt,
+          }),
+        ),
         currentDiet: known(
           Object.freeze({
             id: 'persisted-plan-id',

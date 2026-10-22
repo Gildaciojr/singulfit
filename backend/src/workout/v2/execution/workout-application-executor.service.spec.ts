@@ -1,3 +1,5 @@
+import type { WorkoutPlanningReadiness } from '../workout-planning-artifact.contract';
+import type { WorkoutSafetyGateResult } from '../workout-planning-generation.contract';
 import type { WorkoutPlanningEngineV2Service } from '../workout-planning-engine-v2.service';
 import type { WorkoutPlanV2PersistenceService } from '../persistence/workout-plan-v2-persistence.service';
 import type { WorkoutApplicationExecutionInputV2 } from './workout-application-execution.contract';
@@ -26,7 +28,15 @@ describe('WorkoutApplicationExecutorService', () => {
   function ready() {
     return Object.freeze({
       resolution: Object.freeze({ reason: 'EXPLICIT_REQUEST' }),
-      readiness: Object.freeze({
+      readiness: Object.freeze<
+        Pick<
+          WorkoutPlanningReadiness,
+          | 'status'
+          | 'missingFields'
+          | 'confirmationRequiredFields'
+          | 'safetyFlags'
+        >
+      >({
         status: 'READY',
         missingFields: Object.freeze([]),
         confirmationRequiredFields: Object.freeze([]),
@@ -34,7 +44,7 @@ describe('WorkoutApplicationExecutorService', () => {
       }),
       context: Object.freeze({}),
       strategy: Object.freeze({}),
-      safety: Object.freeze({
+      safety: Object.freeze<WorkoutSafetyGateResult>({
         outcome: 'ALLOWED',
         reasonCodes: Object.freeze([]),
       }),

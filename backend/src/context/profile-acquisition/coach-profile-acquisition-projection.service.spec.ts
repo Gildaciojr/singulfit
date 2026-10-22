@@ -191,7 +191,7 @@ describe('CoachProfileAcquisitionProjectionService', () => {
       textListRecord(field, {
         id: `${field}-historical-conflict`,
         status: CoachProfileValueStatus.CONFLICTED,
-        confirmationState: CoachProfileConfirmationState.REJECTED,
+        confirmationState: CoachProfileConfirmationState.NOT_REQUIRED,
         isActive: false,
         confirmedAt: null,
       }),
@@ -214,7 +214,7 @@ describe('CoachProfileAcquisitionProjectionService', () => {
     const projection = service.project([
       textListRecord(field, {
         status: CoachProfileValueStatus.ANSWERED_UNCONFIRMED,
-        source: CoachProfileValueSource.USER_ANSWER,
+        source: CoachProfileValueSource.USER_REPORTED,
         confirmationState: CoachProfileConfirmationState.PENDING,
         confirmedAt: null,
       }),
@@ -246,7 +246,7 @@ describe('CoachProfileAcquisitionProjectionService', () => {
     ],
     [
       'INTEGER',
-      CoachProfileAcquisitionField.TRAINING_FREQUENCY,
+      CoachProfileAcquisitionField.WEEKLY_FREQUENCY,
       CoachProfileValueType.INTEGER,
       (
         service: CoachProfileAcquisitionProjectionService,
@@ -256,7 +256,7 @@ describe('CoachProfileAcquisitionProjectionService', () => {
       ) =>
         service.integer(
           projection,
-          CoachProfileAcquisitionField.TRAINING_FREQUENCY,
+          CoachProfileAcquisitionField.WEEKLY_FREQUENCY,
         ),
       4,
     ],
@@ -303,7 +303,7 @@ describe('CoachProfileAcquisitionProjectionService', () => {
           textListValue:
             valueType === CoachProfileValueType.TEXT_LIST ? ['obsolete'] : [],
           status: CoachProfileValueStatus.CONFLICTED,
-          source: CoachProfileValueSource.USER_ANSWER,
+          source: CoachProfileValueSource.USER_REPORTED,
           confirmationState: CoachProfileConfirmationState.PENDING,
           isActive: false,
           confirmedAt: null,
@@ -387,7 +387,7 @@ describe('CoachProfileAcquisitionProjectionService', () => {
         id: 'new-unconfirmed',
         textValue: 'running',
         status: CoachProfileValueStatus.ANSWERED_UNCONFIRMED,
-        source: CoachProfileValueSource.USER_ANSWER,
+        source: CoachProfileValueSource.USER_REPORTED,
         confirmationState: CoachProfileConfirmationState.PENDING,
         confirmedAt: null,
       }),

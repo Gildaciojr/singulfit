@@ -7,6 +7,7 @@ import { applyWorkoutTargetedMutation } from '../../workout/v2/workout-targeted-
 import type {
   GeneratedWorkoutPlanV2Candidate,
   WorkoutPlanV2,
+  StrengthActivity,
 } from '../../workout/v2/workout-plan-v2.contract';
 import { NutritionPlanV2Validator } from '../../diet/v2/nutrition-plan-v2.validator';
 import type { NutritionPlanningContext } from '../../diet/v2/nutrition-planning-context.contract';
@@ -182,11 +183,16 @@ describe('Targeted V2 mutation preservation', () => {
   const activity = (
     activityKey: string,
     name: string,
-    movementPattern = 'PUSH',
-  ) => ({
+    movementPattern: StrengthActivity['movementPattern'] = 'PUSH',
+  ): StrengthActivity => ({
     activityKey,
     name,
     kind: 'STRENGTH',
+    source: 'MODEL_GENERATED',
+    equipment: ['BODYWEIGHT'],
+    instruction: 'Execute com técnica controlada.',
+    alerts: [],
+    appliedConstraintCodes: [],
     movementPattern,
     sets: 3,
     repetitions: '10',

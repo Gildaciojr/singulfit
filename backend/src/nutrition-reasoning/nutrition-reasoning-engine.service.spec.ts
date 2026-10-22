@@ -64,7 +64,10 @@ describe('NutritionReasoningEngineService', () => {
     });
   }
 
-  function unknown<T>(): CoachProfileDatum<T> {
+  function unknown<T>(): Extract<
+    CoachProfileDatum<T>,
+    { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+  > {
     return Object.freeze({ status: 'UNKNOWN', sources: Object.freeze([]) });
   }
 
@@ -188,6 +191,7 @@ describe('NutritionReasoningEngineService', () => {
         coachAdaptation: unknown(),
       }),
       plans: Object.freeze({
+        currentNutritionPlan: unknown(),
         currentDiet: unknown(),
         currentWorkout: unknown(),
       }),

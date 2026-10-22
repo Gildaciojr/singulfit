@@ -30,6 +30,10 @@ describe('NutritionConversationOfflineCorpusService', () => {
   });
 
   it('classifies every required outcome deterministically', async () => {
+    const completedCandidate =
+      NUTRITION_CONVERSATION_OFFLINE_CORPUS[0].candidate;
+    if (!completedCandidate || completedCandidate.status !== 'COMPLETED')
+      throw new Error('Expected completed corpus candidate');
     const report = await service.run(NUTRITION_CONVERSATION_OFFLINE_CORPUS);
     const classification = new Map(
       report.scenarios.map((result) => [
@@ -51,7 +55,7 @@ describe('NutritionConversationOfflineCorpusService', () => {
             ...NUTRITION_CONVERSATION_OFFLINE_CORPUS[0],
             id: 'partial',
             candidate: {
-              ...NUTRITION_CONVERSATION_OFFLINE_CORPUS[0].candidate!,
+              ...completedCandidate,
               status: 'PARTIALLY_COMPLETED' as const,
             },
           },

@@ -82,7 +82,6 @@ import { ConversationGoalShadowPipelineService } from './conversation-goal-shado
 import { ConversationRuntimeIntegrationService } from '../conversation/runtime/conversation-runtime-integration.service';
 import type { CoachPlanningConversationResponseService } from './coach-planning-conversation-response.service';
 import type { ProfileAcquisitionInternalRolloutService } from '../context/profile-acquisition/profile-acquisition-internal-rollout.service';
-import type { CurrentWorkoutPlanReaderService } from '../workout/v2/current-workout-plan-reader.service';
 
 describe('CoachCommandService', () => {
   function dietPlan(): Parameters<
@@ -2859,8 +2858,8 @@ describe('CoachCommandService', () => {
         base.snapshot,
         {
           currentMessage: content,
-          recentConversation: [
-            { direction: 'COACH', text: 'Já conseguiu almoçar hoje?' },
+          recentHistory: [
+            { direction: 'OUTBOUND', text: 'Já conseguiu almoçar hoje?' },
           ],
         },
       );

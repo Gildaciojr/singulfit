@@ -1,3 +1,4 @@
+import type { PrismaService } from '../../../prisma/prisma.service';
 import {
   NutritionShadowComparisonDivergence,
   NutritionShadowOutputKind,
@@ -19,7 +20,9 @@ describeIntegration('Nutrition Shadow Analytics PostgreSQL read model', () => {
   const prisma = new PrismaClient({
     datasources: { db: { url: safeDatabaseUrl } },
   });
-  const gateway = new PrismaNutritionShadowAnalyticsGateway(prisma);
+  const gateway = new PrismaNutritionShadowAnalyticsGateway(
+    prisma as unknown as PrismaService,
+  );
   const service = new NutritionShadowAnalyticsService(gateway);
   const firstDate = new Date('2026-07-29T10:15:00.000Z');
   const secondDate = new Date('2026-07-29T11:15:00.000Z');

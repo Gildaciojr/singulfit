@@ -54,6 +54,7 @@ describe('Fresh user readiness architectural gap', () => {
               : null,
           source: 'USER_CONFIRMED',
           confirmationState: 'CONFIRMED',
+          confirmedAt: at,
           status: 'CONFIRMED',
           referenceDate: at,
           definitionVersion: 1,
@@ -338,7 +339,6 @@ describe('Fresh user readiness architectural gap', () => {
         objective: {
           status: 'CONFIRMED',
           value: 'COMPLETE_DISTANCE',
-          source: 'CURRENT_MESSAGE',
         },
       },
       false,
@@ -359,7 +359,6 @@ describe('Fresh user readiness architectural gap', () => {
         objective: {
           status: 'CONFIRMED',
           value: 'COMPLETE_DISTANCE',
-          source: 'CURRENT_MESSAGE',
         },
       },
       false,

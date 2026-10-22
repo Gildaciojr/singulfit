@@ -263,6 +263,7 @@ describe('Nutrition V2 internal pilot integration', () => {
       } as unknown as PrismaService,
     );
     const transaction = {
+      outboxEvent: { findUnique: jest.fn().mockResolvedValue(null) },
       scheduledMessage: {
         findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn().mockResolvedValue({ id: 'scheduled-message-id' }),

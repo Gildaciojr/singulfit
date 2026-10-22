@@ -1,3 +1,4 @@
+import type { PrismaService } from '../../../prisma/prisma.service';
 import { ConflictException } from '@nestjs/common';
 import {
   NutritionShadowOutputKind,
@@ -15,7 +16,9 @@ describeIntegration('Nutrition Shadow persistence integration', () => {
   const prisma = new PrismaClient({
     datasources: { db: { url: safeDatabaseUrl } },
   });
-  const gateway = new PrismaNutritionShadowGateway(prisma);
+  const gateway = new PrismaNutritionShadowGateway(
+    prisma as unknown as PrismaService,
+  );
 
   let functionalCounts: readonly [number, number, number];
   beforeEach(async () => {

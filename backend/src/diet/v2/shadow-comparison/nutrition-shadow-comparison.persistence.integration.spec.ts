@@ -1,3 +1,4 @@
+import type { PrismaService } from '../../../prisma/prisma.service';
 import { ConflictException } from '@nestjs/common';
 import {
   NutritionShadowComparisonDivergence,
@@ -19,7 +20,9 @@ describeIntegration(
     const prisma = new PrismaClient({
       datasources: { db: { url: safeDatabaseUrl } },
     });
-    const gateway = new PrismaNutritionShadowComparisonGateway(prisma);
+    const gateway = new PrismaNutritionShadowComparisonGateway(
+      prisma as unknown as PrismaService,
+    );
     let functionalCounts: readonly [number, number, number, number];
 
     const input = (

@@ -23,7 +23,11 @@ describe('NutritionPlanOwnershipService', () => {
     updatedAt: new Date(),
   };
 
-  function subject(previous: typeof ownership | null = null) {
+  function subject(
+    previous:
+      | (Omit<typeof ownership, 'planId'> & { planId: string })
+      | null = null,
+  ) {
     const repository = {
       acquireCanonicalLock: jest.fn().mockResolvedValue(undefined),
       targetExists: jest.fn().mockResolvedValue(true),

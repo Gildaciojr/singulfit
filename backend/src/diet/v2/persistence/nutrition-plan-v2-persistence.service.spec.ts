@@ -309,6 +309,8 @@ describe('NutritionPlanV2PersistenceService', () => {
   it('rejects inconsistent ownership metadata before opening a transaction', async () => {
     const test = subject();
     const valid = input();
+    if (valid.generation.status !== 'PENDING_COMPLETION')
+      throw new Error('Expected pending plan fixture');
     const invalid: PersistNutritionPlanV2Input = {
       ...valid,
       generation: {

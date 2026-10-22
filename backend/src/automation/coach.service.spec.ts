@@ -357,11 +357,11 @@ describe('CoachService', () => {
       localTime: '10:30',
     });
 
-    expect(result.content).toBe(
+    expect(result?.content).toBe(
       'Oi, Gildácio! Como está sua hidratação hoje? Quanto você já conseguiu beber?',
     );
-    expect(result.content).not.toContain('atleta');
-    expect(result.operationKey).toBe(
+    expect(result?.content).not.toContain('atleta');
+    expect(result?.operationKey).toBe(
       'proactive:user-id:HYDRATION_REMINDER:HYDRATION_MORNING:2026-08-18T13:30:00.000Z',
     );
     expect(subject.proactiveRealizer.realize).toHaveBeenCalledWith(
@@ -381,10 +381,10 @@ describe('CoachService', () => {
       localTime: '14:00',
     });
 
-    expect(result.content).toBe(
+    expect(result?.content).toBe(
       'Oi, SingulFit! Como está sua alimentação hoje?',
     );
-    expect(result.content).not.toContain('seu plano');
+    expect(result?.content).not.toContain('seu plano');
   });
 
   it('uses the confirmed Workout V2 session for the proactive workout check', async () => {

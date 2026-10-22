@@ -1,14 +1,15 @@
+import { DEFAULT_NUTRITION_CONVERSATION_COACH_STYLE } from './nutrition-conversation-coach-style.engine';
 import type { LanguageRealizationResult } from './conversation-language-realization.contract';
 import { NutritionConversationComparator } from './nutrition-conversation-comparator';
 import { NutritionConversationLegacyCandidateAdapter } from './nutrition-conversation-legacy-candidate.adapter';
 import type { SanitizedConversationPayload } from './sanitized-conversation-payload.contract';
 
-const payload = {
+const payload: SanitizedConversationPayload = {
   facts: {
     allowed: [
       {
         key: 'MEAL_TOTAL_CALORIES',
-        source: 'NUTRITION_ANALYSIS',
+        source: 'MEAL_ANALYSIS',
         value: 420,
         estimated: true,
       },
@@ -18,10 +19,12 @@ const payload = {
   },
   selectedDecisions: ['RESPOND_TO_MEAL'],
   structure: {
+    dialogueProfile: 'ACKNOWLEDGE_AND_ADJUST',
+    centralIntent: 'ADJUST',
     blocks: [
       {
         key: 'response',
-        type: 'DIRECT_RESPONSE',
+        type: 'DIRECT_ANSWER',
         decisions: ['RESPOND_TO_MEAL'],
         facts: ['MEAL_TOTAL_CALORIES'],
         order: 0,
@@ -38,8 +41,9 @@ const payload = {
     paragraphCount: 1,
   },
   style: {
+    coach: DEFAULT_NUTRITION_CONVERSATION_COACH_STYLE,
     communication: 'BALANCED',
-    coaching: 'SUPPORTIVE',
+    coaching: 'MOTIVATIONAL',
     tone: 'MODERATE',
     motivationFocus: 'HEALTH',
     stageOfChange: 'ACTION',
@@ -49,9 +53,16 @@ const payload = {
     maximumEmojiCount: 0,
     maximumQuestions: 0,
     maximumActions: 1,
+    maximumFacts: 7,
+    maximumBlocks: 4,
+    maximumParagraphs: 3,
   },
-  policies: { estimateQualificationRequired: true, emojiAllowed: false },
-} as SanitizedConversationPayload;
+  policies: {
+    estimateQualificationRequired: true,
+    emojiAllowed: false,
+    closingRequirement: 'OPTIONAL',
+  },
+};
 
 function realization(
   overrides: Partial<LanguageRealizationResult> = {},

@@ -16,7 +16,7 @@ import type { ConversationExecutionRoute } from '../contracts/conversation-execu
 
 describe('PersonalizedCoachContextService', () => {
   const at = new Date('2026-08-24T03:30:00Z');
-  const known = (value: unknown) => ({
+  const known = <T>(value: T) => ({
     status: 'KNOWN',
     value,
     sources: ['PROFILE_ACQUISITION'],
@@ -312,6 +312,7 @@ describe('PersonalizedCoachContextService', () => {
     expect(Object.isFrozen(context)).toBe(true);
     if (!context || typeof context !== 'object' || Array.isArray(context))
       throw new Error('Invalid context');
+    if (!('training' in context)) throw new Error('Missing training context');
     expect(Object.isFrozen(context.training)).toBe(true);
   });
   it('rejects a foreign inbound or snapshot before using it', async () => {

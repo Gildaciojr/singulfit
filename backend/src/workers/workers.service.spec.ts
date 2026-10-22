@@ -76,13 +76,13 @@ describe('dedicated workers', () => {
         } as unknown as ActivationJourneyService,
         {
           processDue: jest.fn().mockResolvedValue({ scanned: 0, processed: 0 }),
-        } as import('../subscriptions/subscription-lifecycle.service').SubscriptionLifecycleService,
+        } as unknown as import('../subscriptions/subscription-lifecycle.service').SubscriptionLifecycleService,
         {
           materializeDueMessages: jest.fn().mockResolvedValue({
             scanned: 0,
             materialized: 0,
           }),
-        } as import('../automation/automation.service').AutomationService,
+        } as unknown as import('../automation/automation.service').AutomationService,
       ),
     ];
 

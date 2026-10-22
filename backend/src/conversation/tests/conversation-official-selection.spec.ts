@@ -36,6 +36,8 @@ describe('ConversationOfficialSelectionService', () => {
         routing: 'conversation-routing-decision:v1',
       },
     },
+    humanContext: null,
+
     decision: null,
   } satisfies ConversationRuntimeEvaluation;
   const bridge = {

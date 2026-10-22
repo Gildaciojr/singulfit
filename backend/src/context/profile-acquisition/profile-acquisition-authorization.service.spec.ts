@@ -21,7 +21,7 @@ describe('Commercial profile acquisition access', () => {
     const subscription = {
       id: 'subscription-a',
       userId: user.id,
-      status: SubscriptionStatus.ACTIVE,
+      status: SubscriptionStatus.ACTIVE as SubscriptionStatus,
       plan: { code: 'BASIC', isActive: true },
       currentPeriodEnd: new Date('2027-01-01'),
       billingPeriodEnd: null,

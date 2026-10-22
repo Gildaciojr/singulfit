@@ -171,8 +171,6 @@ describe('CoachProactiveResponseService', () => {
       id: 'intervention-id',
       userId: 'ordinary-user-id',
       conversationId: 'conversation-id',
-      userId: 'ordinary-user-id',
-      conversationId: 'conversation-id',
       content: 'Você conseguiu concluir o que combinamos?',
       scheduledFor: new Date(
         options?.expired

@@ -31,7 +31,9 @@ describe('ShadowRuntimeOrchestrator', () => {
     workoutShadowStrategy: null,
   });
 
-  const completedResult = fixture<UnifiedShadowDecisionPipelineResult>({
+  const completedResult = fixture<
+    Extract<UnifiedShadowDecisionPipelineResult, { status: 'COMPLETED' }>
+  >({
     status: 'COMPLETED',
     artifacts,
     comparison: { overallCategory: 'EXACT_MATCH' },
@@ -72,14 +74,16 @@ describe('ShadowRuntimeOrchestrator', () => {
       })),
     };
     const pipeline = {
-      execute: jest.fn<UnifiedShadowDecisionPipelineService['execute']>(() =>
-        Promise.resolve(options?.pipelineResult ?? completedResult),
-      ),
+      execute: jest.fn<
+        ReturnType<UnifiedShadowDecisionPipelineService['execute']>,
+        Parameters<UnifiedShadowDecisionPipelineService['execute']>
+      >(() => Promise.resolve(options?.pipelineResult ?? completedResult)),
     };
     const emitter = {
-      emit: jest.fn<ShadowObservationEmitter['emit']>(
-        () => options?.emitterResult ?? Object.freeze({ status: 'SUCCESS' }),
-      ),
+      emit: jest.fn<
+        ReturnType<ShadowObservationEmitter['emit']>,
+        Parameters<ShadowObservationEmitter['emit']>
+      >(() => options?.emitterResult ?? Object.freeze({ status: 'SUCCESS' })),
     };
 
     return {

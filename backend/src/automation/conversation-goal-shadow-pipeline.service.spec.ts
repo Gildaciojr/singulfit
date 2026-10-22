@@ -26,7 +26,10 @@ import { LegacyCoachIntentAdapter } from './legacy-coach-intent.adapter';
 import type { LegacyCoachIntentAdaptation } from './legacy-coach-intent-adapter.contract';
 
 describe('ConversationGoalShadowPipelineService', () => {
-  function unknown<T>(): CoachProfileDatum<T> {
+  function unknown<T>(): Extract<
+    CoachProfileDatum<T>,
+    { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+  > {
     return Object.freeze({
       status: COACH_PROFILE_KNOWLEDGE_STATUS.UNKNOWN,
       sources: Object.freeze([]),
@@ -102,6 +105,7 @@ describe('ConversationGoalShadowPipelineService', () => {
         coachAdaptation: unknown(),
       }),
       plans: Object.freeze({
+        currentNutritionPlan: unknown(),
         currentDiet: unknown(),
         currentWorkout: unknown(),
       }),
@@ -366,6 +370,16 @@ describe('ConversationGoalShadowPipelineService', () => {
     const profile = Object.freeze({
       ...snapshot(),
       plans: Object.freeze({
+        currentNutritionPlan: known(
+          Object.freeze({
+            implementation: 'LEGACY' as const,
+            id: 'diet-id',
+            title: 'Plano alimentar',
+            objective: FitnessGoal.WEIGHT_LOSS,
+            status: DietPlanStatus.ACTIVE,
+            generatedAt: '2026-07-15T11:00:00.000Z',
+          }),
+        ),
         currentDiet: known(
           Object.freeze({
             id: 'diet-id',

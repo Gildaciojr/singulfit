@@ -75,7 +75,12 @@ function subject(mode: 'OFF' | 'SHADOW' = 'SHADOW') {
     })),
   };
   const contextBuilder = { build: jest.fn(() => context()) };
-  const captureEngine = { plan: jest.fn(() => Object.freeze([])) };
+  const captureEngine = {
+    plan: jest.fn<
+      ReturnType<NutritionConversationEpisodicMemoryCaptureEngine['plan']>,
+      Parameters<NutritionConversationEpisodicMemoryCaptureEngine['plan']>
+    >(() => Object.freeze([])),
+  };
   const persistence = {
     selectForContext: jest.fn().mockResolvedValue(Object.freeze([])),
     loadCaptureState: jest.fn().mockResolvedValue(Object.freeze([])),
@@ -159,7 +164,7 @@ describe('NutritionConversationEpisodicMemoryIntegrationService', () => {
         operation: 'NO_OP' as const,
         sourceKey: 'episodic:v1:key',
         continuityKey: 'profile:goal',
-        reason: 'ALREADY_CAPTURED',
+        reason: 'ALREADY_CAPTURED' as const,
       }),
     ]);
     test.captureEngine.plan.mockReturnValue(commands);

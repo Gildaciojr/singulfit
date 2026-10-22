@@ -1,3 +1,4 @@
+import type { PrismaService } from '../../../prisma/prisma.service';
 import { ConflictException } from '@nestjs/common';
 import {
   NutritionShadowRuntimeDecisionType,
@@ -16,7 +17,9 @@ describeIntegration('Nutrition Shadow Runtime decision persistence', () => {
   const prisma = new PrismaClient({
     datasources: { db: { url: safeDatabaseUrl } },
   });
-  const gateway = new PrismaNutritionShadowRuntimeDecisionGateway(prisma);
+  const gateway = new PrismaNutritionShadowRuntimeDecisionGateway(
+    prisma as unknown as PrismaService,
+  );
   let officialCounts: readonly [number, number, number];
 
   beforeEach(async () => {

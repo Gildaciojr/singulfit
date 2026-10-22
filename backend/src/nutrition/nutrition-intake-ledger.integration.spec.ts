@@ -8,10 +8,8 @@ import type { CurrentNutritionPlanReaderService } from '../diet/current-nutritio
 const url = process.env.NUTRITION_INTAKE_INTEGRATION_DATABASE_URL;
 const integration = url ? describe : describe.skip;
 integration('Nutrition intake receipts: isolated PostgreSQL', () => {
-  const db = new PrismaClient({ datasources: { db: { url } } });
-  const ledger = new NutritionIntakeLedgerService(
-    db as unknown as PrismaService,
-  );
+  let db: PrismaClient;
+  let ledger: NutritionIntakeLedgerService;
   let userId: string;
   let conversationId: string;
   const at = new Date('2026-10-11T18:00:00Z');
@@ -22,6 +20,8 @@ integration('Nutrition intake receipts: isolated PostgreSQL', () => {
       !target.pathname.includes('macro_consolidated')
     )
       throw new Error('Isolated local PostgreSQL required');
+    db = new PrismaClient({ datasources: { db: { url } } });
+    ledger = new NutritionIntakeLedgerService(db as unknown as PrismaService);
     await db.$connect();
   });
   beforeEach(async () => {

@@ -6,7 +6,7 @@ import { NutritionConversationEvaluationHarnessService } from './nutrition-conve
 import type { SanitizedConversationPayload } from './sanitized-conversation-payload.contract';
 import { DEFAULT_NUTRITION_CONVERSATION_COACH_STYLE } from './nutrition-conversation-coach-style.engine';
 
-const payload = {
+const payload: SanitizedConversationPayload = {
   facts: {
     allowed: [
       {
@@ -26,7 +26,7 @@ const payload = {
     blocks: [
       {
         key: 'response',
-        type: 'DIRECT_RESPONSE',
+        type: 'DIRECT_ANSWER',
         decisions: ['RESPOND_TO_MEAL', 'PROVIDE_RECOMMENDATION'],
         facts: ['MEAL_TOTAL_CALORIES'],
         order: 0,
@@ -45,7 +45,7 @@ const payload = {
   style: {
     coach: DEFAULT_NUTRITION_CONVERSATION_COACH_STYLE,
     communication: 'BALANCED',
-    coaching: 'SUPPORTIVE',
+    coaching: 'MOTIVATIONAL',
     tone: 'MODERATE',
     motivationFocus: 'HEALTH',
     stageOfChange: 'ACTION',
@@ -64,7 +64,7 @@ const payload = {
     emojiAllowed: false,
     closingRequirement: 'OPTIONAL',
   },
-} as SanitizedConversationPayload;
+};
 
 function candidate(
   overrides: Partial<LanguageRealizationResult> = {},

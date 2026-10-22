@@ -1,3 +1,4 @@
+import { workoutFixtureValue } from '../../../test/helpers/workout-fixture-value';
 import type { CoachProfileSnapshotBuilder } from '../../context/coach-profile-snapshot.builder';
 import type { CoachProfileSnapshot } from '../../context/coach-profile-snapshot.contract';
 import type { PrismaService } from '../../prisma/prisma.service';
@@ -29,7 +30,7 @@ describe('GenerateWorkoutPlanV2InputBuilder', () => {
     'treino em academia completa',
     'quero treino completo para academia',
   ])('keeps the FULL_GYM baseline inferred for %s', (message) => {
-    const declared = builder.declaredContext(message);
+    const declared = builder.recognizeDeclaredContext(message);
     expect(declared.environment).toMatchObject({ value: 'FULL_GYM' });
     expect(declared.equipment).toMatchObject({
       status: 'INFERRED',
@@ -42,16 +43,20 @@ describe('GenerateWorkoutPlanV2InputBuilder', () => {
     });
   });
   it('preserves explicit limited equipment over the gym baseline', () => {
-    const declared = builder.declaredContext('academia, mas só tenho halteres');
+    const declared = builder.recognizeDeclaredContext(
+      'academia, mas só tenho halteres',
+    );
     expect(declared.equipment?.status).toBe('CONFIRMED');
-    expect(declared.equipment?.value).toContain('DUMBBELL');
-    expect(declared.equipment?.value).not.toContain('MACHINE');
-    expect(declared.equipment?.value).not.toContain('CABLE');
+    expect(workoutFixtureValue(declared.equipment)).toContain('DUMBBELL');
+    expect(workoutFixtureValue(declared.equipment)).not.toContain('MACHINE');
+    expect(workoutFixtureValue(declared.equipment)).not.toContain('CABLE');
   });
   it('resolves home without equipment as bodyweight', () => {
-    const declared = builder.declaredContext('treino em casa sem equipamento');
-    expect(declared.environment?.value).toBe('HOME');
-    expect(declared.equipment?.value).toEqual(['BODYWEIGHT']);
+    const declared = builder.recognizeDeclaredContext(
+      'treino em casa sem equipamento',
+    );
+    expect(workoutFixtureValue(declared.environment)).toBe('HOME');
+    expect(workoutFixtureValue(declared.equipment)).toEqual(['BODYWEIGHT']);
   });
   it('lets confirmed profile facts override inherited plan defaults while a temporary current declaration wins', async () => {
     const personalSnapshot = {
@@ -239,12 +244,12 @@ describe('GenerateWorkoutPlanV2InputBuilder', () => {
     ['Quero treinar em casa', 'HOME_WORKOUT', 'HOME'],
   ])('infers supported equipment for %s', (message, modality, environment) => {
     const declared = builder.recognizeDeclaredContext(message);
-    expect(declared.modality?.value).toBe(modality);
-    expect(declared.environment?.value).toBe(environment);
+    expect(workoutFixtureValue(declared.modality)).toBe(modality);
+    expect(workoutFixtureValue(declared.environment)).toBe(environment);
     expect(declared.equipment?.status).toBe('INFERRED');
-    expect(declared.equipment?.value.length).toBeGreaterThan(0);
+    expect(workoutFixtureValue(declared.equipment)?.length).toBeGreaterThan(0);
     if (environment === 'HOME')
-      expect(declared.equipment?.value).toEqual(['BODYWEIGHT']);
+      expect(workoutFixtureValue(declared.equipment)).toEqual(['BODYWEIGHT']);
   });
 
   it.each([
@@ -258,13 +263,13 @@ describe('GenerateWorkoutPlanV2InputBuilder', () => {
     ['Quero correr na pista', 'TRACK'],
   ])('recognizes running without equipment for %s', (message, environment) => {
     const declared = builder.recognizeDeclaredContext(message);
-    expect(declared.modality?.value).toBe('RUNNING');
-    expect(declared.environment?.value).toBe(environment);
+    expect(workoutFixtureValue(declared.modality)).toBe('RUNNING');
+    expect(workoutFixtureValue(declared.environment)).toBe(environment);
     expect(declared.equipment).toBeUndefined();
     if (message.includes('5 km'))
-      expect(declared.targetDistanceKm?.value).toBe(5);
+      expect(workoutFixtureValue(declared.targetDistanceKm)).toBe(5);
     if (message.includes('10 km'))
-      expect(declared.targetDistanceKm?.value).toBe(10);
+      expect(workoutFixtureValue(declared.targetDistanceKm)).toBe(10);
   });
 
   it.each([
@@ -337,10 +342,14 @@ describe('GenerateWorkoutPlanV2InputBuilder', () => {
     'academia, só tenho halteres',
   ])('preserves limited equipment: %s', (message) => {
     const declared = builder.recognizeDeclaredContext(message);
-    expect(declared.environment?.value).toBe('LIMITED_GYM');
+    expect(workoutFixtureValue(declared.environment)).toBe('LIMITED_GYM');
     expect(declared.equipment?.status).not.toBe('INFERRED');
-    expect(declared.equipment?.value ?? []).not.toContain('BARBELL');
-    expect(declared.equipment?.value ?? []).not.toContain('MACHINE');
+    expect(workoutFixtureValue(declared.equipment) ?? []).not.toContain(
+      'BARBELL',
+    );
+    expect(workoutFixtureValue(declared.equipment) ?? []).not.toContain(
+      'MACHINE',
+    );
   });
 
   it('preserves stored limited gym and equipment instead of widening to defaults', async () => {

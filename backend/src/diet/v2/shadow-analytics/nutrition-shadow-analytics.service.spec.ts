@@ -1,3 +1,5 @@
+import type { NutritionShadowAnalyticsFilters } from './nutrition-shadow-analytics.contract';
+import type { NutritionShadowAnalyticsSnapshot } from './nutrition-shadow-analytics.repository';
 import type { NutritionShadowAnalyticsRepository } from './nutrition-shadow-analytics.repository';
 import { NutritionShadowAnalyticsService } from './nutrition-shadow-analytics.service';
 
@@ -51,7 +53,7 @@ describe(NutritionShadowAnalyticsService.name, () => {
           averageFourth: 80,
         }
       : summary();
-    const snapshot = {
+    const snapshot: NutritionShadowAnalyticsSnapshot = {
       decisions,
       runs,
       comparisons,
@@ -110,7 +112,9 @@ describe(NutritionShadowAnalyticsService.name, () => {
       comparisonSeries: [],
     };
     const repository = {
-      read: jest.fn(() => Promise.resolve(snapshot)),
+      read: jest.fn((_filters: NutritionShadowAnalyticsFilters) =>
+        Promise.resolve(snapshot),
+      ),
     };
     return {
       repository,

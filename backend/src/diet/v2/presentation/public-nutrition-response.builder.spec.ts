@@ -147,7 +147,7 @@ describe('PublicNutritionResponseBuilder', () => {
         preferredFoods: Object.freeze(['Arroz']),
         variationPolicy: 'DAILY',
         detailLevel: 'STANDARD',
-        factors: Object.freeze(['OBJECTIVE']),
+        factors: Object.freeze(['OBJECTIVE' as const]),
       }),
       guidance: Object.freeze(['Faça as refeições com calma.']),
       days: Object.freeze([
@@ -415,7 +415,9 @@ describe('PublicNutritionResponseBuilder', () => {
     });
 
     expect(response.safetyGuidance).toContain(specific);
-    expect(response.safetyGuidance).not.toContainEqual();
+    expect(response.safetyGuidance).not.toContainEqual(
+      'Plano estrutural sem caráter clínico.',
+    );
   });
 
   it('drops the exact production sentinel line without losing valid nutrition or safety content', () => {

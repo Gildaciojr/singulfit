@@ -30,7 +30,10 @@ import { ContextModule } from './context.module';
 describe('ConversationGoalPlannerService', () => {
   const service = new ConversationGoalPlannerService();
 
-  function unknown<T>(): CoachProfileDatum<T> {
+  function unknown<T>(): Extract<
+    CoachProfileDatum<T>,
+    { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+  > {
     return Object.freeze({
       status: COACH_PROFILE_KNOWLEDGE_STATUS.UNKNOWN,
       sources: Object.freeze([]),
@@ -129,6 +132,11 @@ describe('ConversationGoalPlannerService', () => {
         coachAdaptation: unknown(),
       }),
       plans: Object.freeze({
+        currentNutritionPlan: input.diet
+          ? known(
+              Object.freeze({ ...dietPlan, implementation: 'LEGACY' as const }),
+            )
+          : unknown(),
         currentDiet: input.diet ? known(dietPlan) : unknown(),
         currentWorkout: input.workout ? known(workoutPlan) : unknown(),
       }),

@@ -58,7 +58,10 @@ describe('LongitudinalCoachingEngineService', () => {
     });
   }
 
-  function unknown<T>(): CoachProfileDatum<T> {
+  function unknown<T>(): Extract<
+    CoachProfileDatum<T>,
+    { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+  > {
     return Object.freeze({ status: 'UNKNOWN', sources: Object.freeze([]) });
   }
 
@@ -145,6 +148,7 @@ describe('LongitudinalCoachingEngineService', () => {
         coachAdaptation: unknown(),
       }),
       plans: Object.freeze({
+        currentNutritionPlan: unknown(),
         currentDiet: unknown(),
         currentWorkout: unknown(),
       }),
@@ -614,10 +618,8 @@ describe('LongitudinalCoachingEngineService', () => {
     expect(Object.isFrozen(result.rationaleCodes)).toBe(true);
     expect(Object.isFrozen(result.metadata)).toBe(true);
     expect(() =>
-      result.risks.push({
-        code: 'PLATEAU',
-        severity: 'LOW',
-        domain: 'GENERAL',
+      Object.defineProperty(result.risks, String(result.risks.length), {
+        value: { code: 'PLATEAU', severity: 'LOW', domain: 'GENERAL' },
       }),
     ).toThrow();
   });

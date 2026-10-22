@@ -353,9 +353,21 @@ describe('Confirmation continuity through the inbound handler and real acquisiti
       await handlersRegistry.get(
         INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED,
       )!({
+        id: 'confirmation-event',
+        eventType: INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED,
+        aggregateType: 'MESSAGE',
+        aggregateId: id,
         payload: { userId, messageId: id },
+        status: 'PENDING',
+        attempts: 0,
+        availableAt: at,
+        claimedAt: null,
+        processedAt: null,
+        failedAt: null,
+        lastError: null,
         createdAt: at,
-      } as OutboxEvent);
+        updatedAt: at,
+      } satisfies OutboxEvent);
     };
     return {
       cycle,

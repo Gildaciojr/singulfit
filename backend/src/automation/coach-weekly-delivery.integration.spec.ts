@@ -20,21 +20,15 @@ const url = process.env.NUTRITION_INTAKE_INTEGRATION_DATABASE_URL;
 (url ? describe : describe.skip)(
   'Premium weekly delivery: isolated PostgreSQL',
   () => {
-    const db = new PrismaClient({ datasources: { db: { url } } });
-    const prisma = db as unknown as PrismaService;
+    let db: PrismaClient;
+    let prisma: PrismaService;
     const at = new Date('2026-08-16T23:01:00Z');
     let userId: string;
     let planId: string;
     const send = jest
       .fn<Promise<{ externalMessageId: string }>, [{ text: string }]>()
       .mockResolvedValue({ externalMessageId: 'synthetic-weekly-send' });
-    const snapshots = new CoachWeeklySnapshotService(
-      prisma,
-      new NutritionConsumptionSummaryService(prisma),
-      {
-        getApplicableAt: () => Promise.resolve(null),
-      } as unknown as CurrentNutritionPlanReaderService,
-    );
+    let snapshots: CoachWeeklySnapshotService;
     const instance = (
       mode: string = 'CANARY',
       ids: string = userId,
@@ -66,6 +60,15 @@ const url = process.env.NUTRITION_INTAKE_INTEGRATION_DATABASE_URL;
         !target.pathname.includes('macro_consolidated')
       )
         throw new Error('Isolated local PostgreSQL required');
+      db = new PrismaClient({ datasources: { db: { url } } });
+      prisma = db as unknown as PrismaService;
+      snapshots = new CoachWeeklySnapshotService(
+        prisma,
+        new NutritionConsumptionSummaryService(prisma),
+        {
+          getApplicableAt: () => Promise.resolve(null),
+        } as unknown as CurrentNutritionPlanReaderService,
+      );
       await db.$connect();
       planId = (
         await db.plan.upsert({
@@ -229,7 +232,7 @@ const url = process.env.NUTRITION_INTAKE_INTEGRATION_DATABASE_URL;
       expect(result.context).toMatchObject({
         cutoff: '2026-08-16T23:00:00.000Z',
       });
-      expect(result.content).toContain('16/08/2026');
+      expect(result.content).toContain('10/08 a 16/08');
       await instance().sendScheduledMessage(result.id, monday);
       expect(
         (await instance().scheduleMessage(userId, 'WEEKLY_REVIEW', monday)).id,
@@ -271,7 +274,7 @@ const url = process.env.NUTRITION_INTAKE_INTEGRATION_DATABASE_URL;
         instance().scheduleMessage(userId, 'WEEKLY_REVIEW', at),
       ]);
       expect(summary.id).toBe(review.id);
-      expect(summary.content).toContain('Ainda não há refeições registradas');
+      expect(summary.content).toContain('Nenhuma refeição registrada');
       expect(await db.scheduledMessage.count({ where: { userId } })).toBe(1);
       expect(await db.coachMessage.count({ where: { userId } })).toBe(1);
       expect(

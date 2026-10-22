@@ -1039,7 +1039,7 @@ describe('CoachPlanningExecutionService', () => {
         requiresRunningDistanceProfile: expectedFlag,
       });
       expect(
-        result.profileAcquisitionContext.requiresRunningDistanceProfile,
+        result.profileAcquisitionContext?.requiresRunningDistanceProfile,
       ).toBe(expectedFlag);
       expect(collector.decide).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1992,7 +1992,9 @@ describe('CoachPlanningExecutionService', () => {
       });
       const cycle = jest
         .fn()
-        .mockResolvedValue(options.confirmedForRequest ? { id: 'cycle-id' } : null);
+        .mockResolvedValue(
+          options.confirmedForRequest ? { id: 'cycle-id' } : null,
+        );
       Object.defineProperty(service, 'prisma', {
         value: {
           message: { findFirst: message },

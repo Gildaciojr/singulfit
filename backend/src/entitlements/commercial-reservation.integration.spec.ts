@@ -252,7 +252,7 @@ describeIntegration('Commercial entitlement reservation integration', () => {
       NUTRITION_PLAN_GENERATION,
       WORKOUT_PLAN_GENERATION,
       IMAGE_ANALYSIS,
-    ]) {
+    ] as const) {
       const premiumJobs = await Promise.all(
         Array.from({ length: 6 }, () => createJob(premiumUser)),
       );
@@ -294,7 +294,9 @@ describeIntegration('Commercial entitlement reservation integration', () => {
     userId: string,
     aiJobId: string,
     referenceDate = at,
-    entitlementCode = IMAGE_ANALYSIS,
+    entitlementCode: Parameters<
+      ReservationService['reserveCommercialUsage']
+    >[0]['entitlementCode'] = IMAGE_ANALYSIS,
   ) {
     return reservations.reserveCommercialUsage({
       userId,

@@ -1,3 +1,4 @@
+import type { PrismaService } from '../../../prisma/prisma.service';
 import {
   NutritionShadowOutputKind,
   NutritionShadowRunStatus,
@@ -17,7 +18,9 @@ describeIntegration(
     const prisma = new PrismaClient({
       datasources: { db: { url: safeDatabaseUrl } },
     });
-    const reader = new PrismaNutritionShadowRuntimeResultReader(prisma);
+    const reader = new PrismaNutritionShadowRuntimeResultReader(
+      prisma as unknown as PrismaService,
+    );
     let officialCounts: readonly [number, number, number];
 
     beforeEach(async () => {

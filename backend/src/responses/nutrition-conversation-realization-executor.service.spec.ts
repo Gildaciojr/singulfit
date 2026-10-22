@@ -60,6 +60,23 @@ const input = Object.freeze({
 });
 
 const reasoningEvidence: ConversationReasoningEvidence = Object.freeze({
+  application: {
+    nutrition: {
+      appliedToGeneration: false,
+      observedOnly: true,
+      unavailable: false,
+    },
+    workout: {
+      appliedToGeneration: false,
+      observedOnly: true,
+      unavailable: false,
+    },
+    longitudinal: {
+      appliedToGeneration: false,
+      observedOnly: false,
+      unavailable: true,
+    },
+  },
   summary: Object.freeze({
     goal: 'criar um plano alimentar',
     decision: 'apoiar recuperação',
@@ -158,7 +175,7 @@ function subject() {
   const promptVersion = {
     id: 'prompt-version-id',
     name: NUTRITION_CONVERSATION_REALIZATION_PROMPT.name,
-    version: NUTRITION_CONVERSATION_REALIZATION_PROMPT.version,
+    version: Number(NUTRITION_CONVERSATION_REALIZATION_PROMPT.version),
     prompt: NUTRITION_CONVERSATION_REALIZATION_PROMPT.instructions,
     capability: NUTRITION_CONVERSATION_REALIZATION_PROMPT.capability,
     model: NUTRITION_CONVERSATION_REALIZATION_PROMPT.model,
@@ -346,7 +363,7 @@ describe('NutritionConversationRealizationExecutorService', () => {
     const second = subject();
     const nextVersion = subject();
     nextVersion.promptVersion.id = 'prompt-version-v2';
-    nextVersion.promptVersion.version = 2;
+    nextVersion.promptVersion.version = 8;
 
     await first.service.execute(input);
     await second.service.execute(input);

@@ -43,7 +43,7 @@ describe('NutritionPublicResultFormatter', () => {
         preferredFoods: Object.freeze([]),
         variationPolicy: artifactType === 'WEEKLY_PLAN' ? 'WEEKLY' : 'DAILY',
         detailLevel: artifactType === 'WEEKLY_PLAN' ? 'DETAILED' : 'STANDARD',
-        factors: Object.freeze(['OBJECTIVE']),
+        factors: Object.freeze(['OBJECTIVE' as const]),
       }),
       guidance: Object.freeze(['Mantenha horários consistentes.']),
       days: Object.freeze(

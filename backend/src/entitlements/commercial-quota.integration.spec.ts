@@ -23,14 +23,10 @@ const integration = url ? describe : describe.skip;
 integration(
   'Commercial quotas: isolated PostgreSQL and controlled provider',
   () => {
-    const db = new PrismaClient({ datasources: { db: { url } } });
-    const prisma = db as unknown as PrismaService;
-    const entitlements = new EntitlementsService(
-      prisma,
-      new SubscriptionAccessService(prisma),
-    );
-    const reservations = new ReservationService(prisma, entitlements);
-    const usage = new UsageService(prisma, entitlements);
+    let db: PrismaClient;
+    let prisma: PrismaService;
+    let reservations: ReservationService;
+    let usage: UsageService;
     const provider = { createTextResponse: jest.fn() };
     let userId: string;
     let conversationId: string;
@@ -47,6 +43,14 @@ integration(
         !target.pathname.includes('consolidated')
       )
         throw new Error('Explicit isolated local PostgreSQL required');
+      db = new PrismaClient({ datasources: { db: { url } } });
+      prisma = db as unknown as PrismaService;
+      const entitlements = new EntitlementsService(
+        prisma,
+        new SubscriptionAccessService(prisma),
+      );
+      reservations = new ReservationService(prisma, entitlements);
+      usage = new UsageService(prisma, entitlements);
       await db.$connect();
       promptId = (
         await db.promptVersion.create({

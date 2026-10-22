@@ -153,8 +153,27 @@ describe('CoachProfileSnapshotBuilder', () => {
     };
   }
 
+  type UserRecord = ReturnType<typeof userRecord>;
+  type NullableProfileKey =
+    | 'name'
+    | 'fitnessProfile'
+    | 'preferences'
+    | 'coachProfile'
+    | 'goalClassification'
+    | 'behavioralProfile';
+  type UserFixture = Omit<
+    UserRecord,
+    NullableProfileKey | 'nutritionProfile'
+  > & {
+    [K in NullableProfileKey]: UserRecord[K] | null;
+  } & {
+    nutritionProfile:
+      | (Omit<UserRecord['nutritionProfile'], 'goal'> & { goal: FitnessGoal })
+      | null;
+  };
+
   async function subject(
-    user: ReturnType<typeof userRecord> | null = userRecord(),
+    user: UserFixture | null = userRecord(),
     activationContent: Prisma.JsonValue = {
       desiredResultText: 'Quero ter mais disposição e perder peso',
       restrictions: ['Sem lactose'],

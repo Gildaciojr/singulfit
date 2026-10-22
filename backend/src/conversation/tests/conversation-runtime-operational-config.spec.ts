@@ -2,7 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { ConversationRuntimeOperationalConfigService } from '../runtime/conversation-runtime-operational-config.service';
 
 describe('ConversationRuntimeOperationalConfigService', () => {
-  function subject(values: Readonly<Record<string, string>>) {
+  function subject(values: Readonly<Record<string, string | undefined>>) {
     return new ConversationRuntimeOperationalConfigService(
       new ConfigService(values),
     );

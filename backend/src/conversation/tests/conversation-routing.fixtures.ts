@@ -32,7 +32,10 @@ import {
 
 export const REFERENCE_DATE = '2026-08-01T12:00:00.000Z';
 
-export function unknownDatum<T = never>(): CoachProfileDatum<T> {
+export function unknownDatum<T = never>(): Extract<
+  CoachProfileDatum<T>,
+  { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+> {
   return Object.freeze({
     status: COACH_PROFILE_KNOWLEDGE_STATUS.UNKNOWN,
     sources: Object.freeze([]),

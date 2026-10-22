@@ -23,6 +23,7 @@ describe('ConversationRuntimeAuditService', () => {
           legacyIntent: 'UNKNOWN',
         },
         evaluation: {
+          humanContext: null,
           summary: {
             status: 'OFFICIAL_CANDIDATE',
             mode: 'INTERNAL',
@@ -98,6 +99,7 @@ describe('ConversationRuntimeAuditService', () => {
           legacyIntent: 'UNKNOWN',
         },
         evaluation: {
+          humanContext: null,
           summary: {
             status: 'FAILED',
             mode: 'PRIMARY',

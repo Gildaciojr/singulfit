@@ -339,13 +339,14 @@ describe('LongitudinalService', () => {
     ];
 
     const review = await subject.createMonthlyReview(
-      transaction,
+      transaction as unknown as Prisma.TransactionClient,
       'user-id',
       history,
       [],
       new Date('2026-06-14T12:00:00.000Z'),
     );
 
+    if (!review) throw new Error('Expected monthly review');
     expect(review.direction).toBe(LongitudinalDirection.IMPROVING);
     expect(transaction.monthlyEvolutionReview.upsert).toHaveBeenCalledWith(
       expect.objectContaining({

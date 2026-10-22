@@ -47,8 +47,8 @@ function validResult(): ConversationUnderstandingResult {
       source: 'DETERMINISTIC',
       operationKey: 'conversation-understanding:v1:test',
       evaluatedAt: '2026-08-01T12:00:00.000Z',
-      contextUsed: Object.freeze(['CURRENT_MESSAGE']),
-      rationaleCodes: Object.freeze(['EXPLICIT_CURRENT_TURN']),
+      contextUsed: Object.freeze(['CURRENT_MESSAGE'] as const),
+      rationaleCodes: Object.freeze(['EXPLICIT_CURRENT_TURN'] as const),
     }),
   });
 }

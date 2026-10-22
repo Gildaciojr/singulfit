@@ -30,8 +30,8 @@ describe('CoachIntelligenceService', () => {
         name: 'Lucy',
         nutrition: {
           userId: 'user-id',
-          goal: 'WEIGHT_LOSS',
-          activityLevel: 'MODERATE',
+          goal: 'WEIGHT_LOSS' as const,
+          activityLevel: 'MODERATE' as const,
           restrictions: [],
           allergies: [],
           preferences: {
@@ -61,7 +61,7 @@ describe('CoachIntelligenceService', () => {
             {
               windowDays: 7,
               averageQualityScore: 68,
-              direction: 'IMPROVING',
+              direction: 'IMPROVING' as const,
               consistencyScore: 72,
               goalAdherenceScore: 74,
             },
@@ -95,7 +95,7 @@ describe('CoachIntelligenceService', () => {
           },
           preferences: [],
           evolution: {
-            overallDirection: 'IMPROVING',
+            overallDirection: 'IMPROVING' as const,
             scores: {
               quality: 73,
               hydration: 60,
@@ -108,11 +108,11 @@ describe('CoachIntelligenceService', () => {
           relapse: null,
           goalProgression: {
             goal: UserGoalType.WEIGHT_LOSS,
-            state: 'IMPROVING',
+            state: 'IMPROVING' as const,
             score: 76,
           },
           coachAdaptation: {
-            mode: 'TECHNICAL',
+            mode: 'TECHNICAL' as const,
             reason: 'Histórico suficiente.',
           },
           memories: [],

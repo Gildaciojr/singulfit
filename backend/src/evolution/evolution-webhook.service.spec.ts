@@ -502,7 +502,7 @@ describe('EvolutionWebhookService', () => {
       conversation: 'Oi',
     });
     payload.data.key.remoteJid = '556296552178@s.whatsapp.net';
-    payload.data.addressingMode = 'lid';
+    Object.assign(payload.data, { addressingMode: 'lid' });
 
     const result = await subject.service.processQueuedEntry(
       'singulfit',

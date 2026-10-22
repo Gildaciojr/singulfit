@@ -54,7 +54,10 @@ interface ProfileFixture {
 describe('CoachAdaptiveProfileCollectorService', () => {
   const service = new CoachAdaptiveProfileCollectorService();
 
-  function unknown<T>(): CoachProfileDatum<T> {
+  function unknown<T>(): Extract<
+    CoachProfileDatum<T>,
+    { readonly status: 'UNKNOWN' | 'NOT_APPLICABLE' }
+  > {
     return Object.freeze({
       status: COACH_PROFILE_KNOWLEDGE_STATUS.UNKNOWN,
       sources: Object.freeze([]),
@@ -151,6 +154,7 @@ describe('CoachAdaptiveProfileCollectorService', () => {
         coachAdaptation: unknown(),
       }),
       plans: Object.freeze({
+        currentNutritionPlan: unknown(),
         currentDiet: unknown(),
         currentWorkout: unknown(),
       }),
@@ -259,6 +263,9 @@ describe('CoachAdaptiveProfileCollectorService', () => {
   ] as const)(
     'does not ask equipment names for canonical %s baseline',
     (environment, modality) => {
+      const equipment = workoutEquipmentBaseline(environment);
+      if (!equipment || equipment.status === 'NOT_SET')
+        throw new Error('Expected supported equipment baseline');
       const result = decide(
         PROFILE_ACQUISITION_INTENT.WORKOUT_PLAN_REQUEST,
         completeProfile({ equipment: unknown(), environment: unknown() }),
@@ -267,7 +274,7 @@ describe('CoachAdaptiveProfileCollectorService', () => {
             modality: { value: modality, evidence: 'EXPLICIT' },
             environment: { value: environment, evidence: 'EXPLICIT' },
             equipment: {
-              value: workoutEquipmentBaseline(environment)!.value,
+              value: equipment.value,
               evidence: 'INFERRED',
             },
           },
@@ -785,21 +792,21 @@ describe('CoachAdaptiveProfileCollectorService', () => {
       'PHYSICAL_LIMITATIONS',
       PROFILE_ACQUISITION_INTENT.WORKOUT_PLAN_REQUEST,
       PROFILE_ACQUISITION_FIELD.PHYSICAL_LIMITATIONS,
-      (value: CoachProfileDatum<readonly string[]>) =>
+      (value: CoachProfileDatum<readonly []>) =>
         completeProfile({ limitations: value }),
     ],
     [
       'ALLERGIES',
       PROFILE_ACQUISITION_INTENT.DIET_PLAN_REQUEST,
       PROFILE_ACQUISITION_FIELD.ALLERGIES,
-      (value: CoachProfileDatum<readonly string[]>) =>
+      (value: CoachProfileDatum<readonly []>) =>
         completeProfile({ allergies: value }),
     ],
     [
       'FOOD_INTOLERANCES',
       PROFILE_ACQUISITION_INTENT.DIET_PLAN_REQUEST,
       PROFILE_ACQUISITION_FIELD.FOOD_INTOLERANCES,
-      (value: CoachProfileDatum<readonly string[]>) =>
+      (value: CoachProfileDatum<readonly []>) =>
         completeProfile({ foodIntolerances: value }),
     ],
   ] as const)(

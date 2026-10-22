@@ -129,7 +129,7 @@ export function qualitySession(
 }
 
 export function qualityCandidate(
-  sessions = [qualitySession()],
+  sessions: readonly WorkoutSessionV2[] = [qualitySession()],
 ): GeneratedWorkoutPlanV2Candidate {
   return {
     artifactType: 'WEEKLY_PLAN',

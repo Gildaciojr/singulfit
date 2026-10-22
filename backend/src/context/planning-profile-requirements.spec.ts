@@ -1,3 +1,4 @@
+import { routingSnapshot } from '../conversation/tests/conversation-routing.fixtures';
 import { NutritionPlanningReadinessService } from '../diet/v2/nutrition-planning-readiness.service';
 import { NUTRITION_ARTIFACT_TYPE } from '../diet/v2/nutrition-planning-artifact.contract';
 import { PROFILE_ACQUISITION_FIELD } from './coach-adaptive-profile-collector.contract';
@@ -16,8 +17,11 @@ describe('Nutrition basic planning profile requirements', () => {
   const readiness = new NutritionPlanningReadinessService();
 
   const unavailable = Object.freeze({ status: 'UNKNOWN', sources: [] });
-  const unavailableSnapshot = {
+  const base = routingSnapshot();
+  const unavailableSnapshot: CoachProfileSnapshot = {
+    ...base,
     physical: {
+      ...base.physical,
       ageYears: unavailable,
       sex: unavailable,
       heightCm: unavailable,
@@ -25,6 +29,7 @@ describe('Nutrition basic planning profile requirements', () => {
       activityLevel: unavailable,
     },
     nutrition: {
+      ...base.nutrition,
       primaryGoal: unavailable,
       desiredMealCount: unavailable,
       dietaryPattern: unavailable,
@@ -37,14 +42,15 @@ describe('Nutrition basic planning profile requirements', () => {
       hydration: unavailable,
     },
     restrictions: {
+      ...base.restrictions,
       foodRestrictions: unavailable,
       allergies: unavailable,
       medicalConditions: unavailable,
     },
-    routine: { mealTimes: unavailable },
-    plans: { currentDiet: unavailable },
+    routine: { ...base.routine, mealTimes: unavailable },
+    plans: { ...base.plans, currentDiet: unavailable },
     conflicts: [],
-  } as CoachProfileSnapshot;
+  };
 
   it('derives DAILY_STRUCTURE basic required fields exactly from the shared policy', () => {
     const evaluation = readiness.evaluate(

@@ -72,6 +72,8 @@ describe('Conversation Layer passage contracts', () => {
     const decision: DecisionPlan = {
       id: 'decision-plan',
       primaryDecisionId: 'decision-1',
+      dialogueProfile: 'ACKNOWLEDGE_ONLY',
+      centralIntent: 'RECOGNIZE',
       selectedDecisions: [],
       suppressedDecisions: [],
       mandatoryDecisionIds: [],
@@ -89,6 +91,19 @@ describe('Conversation Layer passage contracts', () => {
     const composition: CompositionPlan = {
       id: 'composition-plan',
       decisionPlanId: decision.id,
+      dialogueProfile: decision.dialogueProfile,
+      centralIntent: decision.centralIntent,
+      profileBudgets: {
+        maximumPerceptibleDecisions: 3,
+        maximumFactCount: 7,
+        maximumBlockCount: 4,
+        maximumParagraphCount: 3,
+        maximumQuestions: 1,
+        maximumActions: 1,
+        maximumEmojiCount: 0,
+        maximumLength: 320,
+      },
+      closingRequirement: 'OPTIONAL',
       blocks: [],
       depth: 'BRIEF',
       density: 'LOW',

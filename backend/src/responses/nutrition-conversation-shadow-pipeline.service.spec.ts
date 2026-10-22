@@ -444,7 +444,7 @@ describe('NutritionConversationShadowPipelineService', () => {
     ['Candidate selector', 'candidateSelector', 'select'],
   ] as const)(
     'isolates a synchronous %s failure',
-    async (_label, dependency) => {
+    async (_label, dependency, _method) => {
       const target = subject();
       const failure = () => {
         throw new Error('shadow failure');

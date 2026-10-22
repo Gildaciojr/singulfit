@@ -37,6 +37,8 @@ describe('CoachPlanningConversationResponseService', () => {
     });
     return Object.freeze({
       content: 'resposta oficial legada',
+      responseRequired: true,
+      humanContext: null,
       selectedSource: 'LEGACY',
       decision,
       nutritionReasoning: nutrition,
@@ -59,6 +61,13 @@ describe('CoachPlanningConversationResponseService', () => {
         fallbackApplied: false,
       }),
       metadata: Object.freeze({
+        routeSelection: {
+          nutrition: 'LEGACY' as const,
+          workout: null,
+          reason: 'LEGACY_INTENT_OR_UNSUPPORTED_GOAL' as const,
+          nutritionPilotStatus: null,
+          suppressNutritionShadow: false,
+        },
         correlationId: 'message-id',
         operationKey: 'message-id',
         executor: 'DIET_LEGACY',

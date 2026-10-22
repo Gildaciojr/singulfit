@@ -23,6 +23,30 @@ function barrier() {
   return { promise, open };
 }
 
+/** Preserve Prisma's lazy query/relationship interface while pausing its awaited result. */
+function afterQuery<T extends PromiseLike<unknown>>(
+  query: T,
+  after: () => void | Promise<void>,
+): T {
+  return new Proxy(query, {
+    get(target, property, receiver) {
+      if (property === 'then') {
+        return (
+          onFulfilled: (value: unknown) => unknown,
+          onRejected?: (reason: unknown) => unknown,
+        ) =>
+          Promise.resolve(target)
+            .then(async (value) => {
+              await after();
+              return value;
+            })
+            .then(onFulfilled, onRejected);
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
 integration(
   'Continuation PostgreSQL concurrency (existing migrated local DB, isolated fixtures)',
   () => {
@@ -233,12 +257,12 @@ integration(
           ) as typeof tx.scheduledMessage.findFirst;
           jest
             .spyOn(tx.scheduledMessage, 'findFirst')
-            .mockImplementation(async (args) => {
-              const result = await original(args);
-              read.open();
-              await resume.promise;
-              return result;
-            });
+            .mockImplementation((args) =>
+              afterQuery(original(args), async () => {
+                read.open();
+                await resume.promise;
+              }),
+            );
           return store.completeMedia(
             tx,
             userId,
@@ -469,11 +493,11 @@ integration(
           ) as typeof tx.scheduledMessage.updateMany;
           jest
             .spyOn(tx.scheduledMessage, 'updateMany')
-            .mockImplementation(async (args) => {
-              const result = await update(args);
-              killed = 'true';
-              return result;
-            });
+            .mockImplementation((args) =>
+              afterQuery(update(args), () => {
+                killed = 'true';
+              }),
+            );
           return store.completeMedia(
             tx,
             userId,
