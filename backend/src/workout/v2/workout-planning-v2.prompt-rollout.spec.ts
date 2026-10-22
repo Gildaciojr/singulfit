@@ -49,6 +49,28 @@ describe('workout planning prompt rollout', () => {
       expect(policy.isV15Authorized('bob')).toBe(false);
     },
   );
+  it.each([
+    { WORKOUT_V15_ROLLOUT_MODE: 'GLOBAL' },
+    { WORKOUT_V15_ROLLOUT_MODE: 'GLOBAL', WORKOUT_V15_GLOBAL_AUTHORIZED: 'yes' },
+    { WORKOUT_V15_ROLLOUT_MODE: 'GLOBAL', WORKOUT_V15_GLOBAL_AUTHORIZED: 'TRUE' },
+    { WORKOUT_V15_GLOBAL_AUTHORIZED: 'true' },
+    { WORKOUT_V15_ROLLOUT_MODE: 'ALLOWLIST', WORKOUT_V15_GLOBAL_AUTHORIZED: 'true' },
+  ])('GLOBAL stays closed without both keys: %j', async (values) => {
+    const policy = await authorizationPolicy(new ConfigService(values));
+    expect(policy.isV15Authorized('alice')).toBe(false);
+  });
+  it('GLOBAL with the explicit authorization admits every real user and revokes immediately', async () => {
+    const config = new ConfigService({
+      WORKOUT_V15_ROLLOUT_MODE: 'GLOBAL',
+      WORKOUT_V15_GLOBAL_AUTHORIZED: 'true',
+    });
+    const policy = await authorizationPolicy(config);
+    for (const id of ['alice', 'bob', 'f6ae314f-75f8-4f5a-9ea0-423c618451e1'])
+      expect(policy.isV15Authorized(id)).toBe(true);
+    for (const id of ['', ' ']) expect(policy.isV15Authorized(id)).toBe(false);
+    config.set('WORKOUT_V15_GLOBAL_AUTHORIZED', 'false');
+    expect(policy.isV15Authorized('alice')).toBe(false);
+  });
   it('uses exact per-account authorization and immediately observes revocation', async () => {
     const config = new ConfigService({
       WORKOUT_V15_ROLLOUT_MODE: 'ALLOWLIST',

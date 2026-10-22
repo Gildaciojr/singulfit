@@ -23,14 +23,19 @@ export class WorkoutPromptActivationService {
     @Optional() private readonly config?: ConfigService,
   ) {}
 
-  /** Fail closed: no rollout mode, missing config or missing user ID means V12. */
+  /** Fail closed: no rollout mode, missing config or missing user ID means V12.
+   * GLOBAL needs both the mode and the explicit WORKOUT_V15_GLOBAL_AUTHORIZED=true
+   * (same two-key pattern as the other global flags); any other value, including
+   * "ALL", stays closed. */
   isV15Authorized(userId: string): boolean {
     const id = userId;
-    if (
-      !id.trim() ||
-      this.config?.get<string>('WORKOUT_V15_ROLLOUT_MODE') !== 'ALLOWLIST'
-    )
-      return false;
+    if (!id.trim()) return false;
+    const mode = this.config?.get<string>('WORKOUT_V15_ROLLOUT_MODE');
+    if (mode === 'GLOBAL')
+      return (
+        this.config?.get<string>('WORKOUT_V15_GLOBAL_AUTHORIZED') === 'true'
+      );
+    if (mode !== 'ALLOWLIST') return false;
     const raw = this.config?.get<string>('WORKOUT_V15_ALLOWED_USER_IDS');
     return (
       typeof raw === 'string' &&
