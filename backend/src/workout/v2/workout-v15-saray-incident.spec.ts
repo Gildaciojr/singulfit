@@ -40,6 +40,7 @@ async function sarayLike(
     noDays?: boolean;
     fallback?: boolean;
     firstRunRejects?: Error;
+    realisticLookup?: boolean;
   } = {},
 ) {
   const base = routingSnapshot();
@@ -80,14 +81,17 @@ async function sarayLike(
       } as never,
     )
   ).generationInput;
+  // Like the database: a created job is found again by its operation key,
+  // and a rejected V15 job stays FAILED (the fallback must not reuse it).
+  const created = new Map<string, unknown>();
   const createStandaloneJob = jest
     .fn()
-    .mockImplementation((args: { promptName: string }) => {
+    .mockImplementation((args: { promptName: string; operationKey: string }) => {
       const def =
         args.promptName === WORKOUT_PLANNING_V2_PROMPT_V12.name
           ? WORKOUT_PLANNING_V2_PROMPT_V12
           : WORKOUT_PLANNING_V2_PROMPT;
-      return Promise.resolve({
+      const job = {
         id: 'job',
         promptVersionId: 'p',
         promptVersion: {
@@ -98,7 +102,9 @@ async function sarayLike(
         status: AIJobStatus.PENDING,
         result: null,
         leaseExpiresAt: null,
-      });
+      };
+      created.set(args.operationKey, job);
+      return Promise.resolve(job);
     });
   const runTextJob = jest
     .fn()
@@ -106,10 +112,18 @@ async function sarayLike(
   if (overrides.firstRunRejects)
     runTextJob.mockRejectedValueOnce(overrides.firstRunRejects);
   const ai = {
-    findWorkoutOperation: jest.fn().mockResolvedValue(null),
+    findWorkoutOperation: jest
+      .fn()
+      .mockImplementation((_userId: string, key: string) =>
+        Promise.resolve(overrides.realisticLookup ? (created.get(key) ?? null) : null),
+      ),
     createStandaloneJob,
     runTextJob,
-    failJob: jest.fn(),
+    failJob: jest.fn().mockImplementation(() => {
+      for (const job of created.values())
+        (job as { status: AIJobStatus }).status = AIJobStatus.FAILED;
+      return Promise.resolve(undefined);
+    }),
   } as unknown as AIService;
   const failJob = (ai as unknown as { failJob: jest.Mock }).failJob;
   const engine = new WorkoutPlanningEngineV2Service(
@@ -269,6 +283,25 @@ describe('P0 Saray 19/10: V15 weekly facts before AIJob', () => {
         WORKOUT_PLANNING_V2_PROMPT_V12.name,
       ]);
       expect(s.failJob.mock.calls.length).toBeGreaterThanOrEqual(1);
+      expect(s.runTextJob).toHaveBeenCalledTimes(2);
+    });
+    it('runs V12 even though the rejected V15 operation of the same request already exists', async () => {
+      const s = await sarayLike(MESSAGES[1], 'fb-existing-v15', {
+        fallback: true,
+        firstRunRejects: rejection(),
+        realisticLookup: true,
+      });
+      await expect(s.engine.generateCandidate(s.input)).rejects.toThrow(
+        'PROVIDER_NOT_CALLED_IN_TEST',
+      );
+      expect(
+        s.createStandaloneJob.mock.calls.map(
+          (c: [{ promptName: string }]) => c[0].promptName,
+        ),
+      ).toEqual([
+        WORKOUT_PLANNING_V2_PROMPT.name,
+        WORKOUT_PLANNING_V2_PROMPT_V12.name,
+      ]);
       expect(s.runTextJob).toHaveBeenCalledTimes(2);
     });
     it('never falls back on a non-validation error or for users already on V12', async () => {

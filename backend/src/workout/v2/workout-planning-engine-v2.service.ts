@@ -410,7 +410,9 @@ export class WorkoutPlanningEngineV2Service {
           strategy: this.strategyBuilder.build(v15Context, 13),
         });
     const v15Key = `workout-planning-v2:${createHash('sha256').update(`${input.userId}:15:${WORKOUT_PLANNING_V2_EXECUTION_REVISION}:${v15Identity}`).digest('hex')}`;
+    // The fallback never reuses the V15 operation that was just rejected.
     const v15 =
+      !forceV12 &&
       !v14 &&
       !v13 &&
       !v12 &&
