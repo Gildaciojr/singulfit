@@ -9,6 +9,15 @@ import { ConversationPublicAnswerBoundaryService } from '../conversation/runtime
 
 const MAXIMUM_PROACTIVE_LENGTH = 320;
 
+/** The prompt definition is immutable, so the validator limits travel in the
+ * payload. They state what isSafeProactiveText already enforces, never relax it. */
+export const PROACTIVE_OUTPUT_RULES: readonly string[] = Object.freeze([
+  `Escreva no máximo ${MAXIMUM_PROACTIVE_LENGTH - 60} caracteres em uma ou duas frases curtas; acima de ${MAXIMUM_PROACTIVE_LENGTH} a mensagem é descartada.`,
+  'Faça no máximo uma pergunta.',
+  'Não use verbos de ação concluída como criei, montei, registrei, salvei, atualizei, alterei ou concluí, nem diga que algo foi registrado ou atualizado.',
+  'Não use markdown, listas, negrito nem links.',
+]);
+
 /** Outreach has no mutation receipt. These claims cannot describe its effects. */
 export function hasProactiveSideEffectClaim(text: string): boolean {
   return /\b(?:troquei|alterei|atualizei|mudei|salvei|registrei|criei|montei|conclu[ií]|registrad[oa]s?)\b|\b(?:foi|foram|est[aá]|est[aã]o)(?:\s+j[aá])?\s+(?:atualizad|alterad|modificad|trocad|salv|registrad|criad|montad|conclu[ií]d)[oa]s?\b|\b(?:treino|refei[cç][aã]o|an[aá]lise|meta)(?:\s+di[aá]ria)?\s+conclu[ií]d[oa]\b/iu.test(
@@ -85,6 +94,7 @@ export class CoachProactiveRealizerService {
       activeWorkoutSummary: input.workoutPlanSummary,
       trainingTime: input.trainingTime,
       mealTimes: input.mealTimes,
+      outputRules: PROACTIVE_OUTPUT_RULES,
     });
   }
 

@@ -1,5 +1,8 @@
 import { AIJobStatus } from '@prisma/client';
-import { CoachProactiveRealizerService } from './coach-proactive-realizer.service';
+import {
+  CoachProactiveRealizerService,
+  PROACTIVE_OUTPUT_RULES,
+} from './coach-proactive-realizer.service';
 
 describe('CoachProactiveRealizerService', () => {
   const input = {
@@ -165,5 +168,17 @@ describe('CoachProactiveRealizerService', () => {
       'Mensagem já persistida',
     );
     expect(setup.aiService.runTextJob).not.toHaveBeenCalled();
+  });
+  it('sends the validator limits to the provider in the payload', async () => {
+    const setup = subject();
+
+    await setup.service.realize(input);
+
+    const sent = JSON.parse(
+      (setup.aiService.runTextJob.mock.calls[0] as [string, { input: string }])[1]
+        .input,
+    ) as { outputRules: string[] };
+    expect(sent.outputRules).toEqual([...PROACTIVE_OUTPUT_RULES]);
+    expect(sent.outputRules.join(' ')).toContain('no máximo uma pergunta');
   });
 });
