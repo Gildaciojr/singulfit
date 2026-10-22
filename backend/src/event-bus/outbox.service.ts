@@ -317,10 +317,7 @@ export class OutboxService {
 
   /** The consumer postponed the effect: fire the same event again at `until`. */
   async deferUntil(event: OutboxEvent, until: Date): Promise<boolean> {
-    return this.deferPending(
-      event,
-      Math.max(0, until.getTime() - Date.now()),
-    );
+    return this.deferPending(event, Math.max(0, until.getTime() - Date.now()));
   }
 
   private async deferPending(
@@ -407,7 +404,8 @@ export class OutboxService {
           nextAvailableAt: deadLetter ? null : nextAvailableAt.toISOString(),
         }),
       });
-      if (deadLetter) await this.terminateDeadTurn(transaction, event, failedAt);
+      if (deadLetter)
+        await this.terminateDeadTurn(transaction, event, failedAt);
 
       return true;
     });
@@ -432,6 +430,32 @@ export class OutboxService {
         throw new ConflictException(
           'Somente eventos falhos ou em dead letter podem ser reenfileirados',
         );
+      }
+
+      const customerTurn =
+        event.eventType === INTERNAL_EVENT.WHATSAPP_MESSAGE_RECEIVED ||
+        event.eventType === INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED;
+      if (customerTurn) {
+        const closed =
+          event.eventType === INTERNAL_EVENT.WHATSAPP_MESSAGE_RECEIVED
+            ? await transaction.$queryRaw<readonly { id: string }[]>`
+              SELECT "id" FROM "evolution_inbound_events"
+              WHERE "id" = ${event.aggregateId} AND "turnProcessedAt" IS NOT NULL
+              LIMIT 1
+            `
+            : await transaction.$queryRaw<readonly { id: string }[]>`
+              SELECT inbox."id" FROM "evolution_inbound_events" inbox
+              JOIN "messages" message ON message."instanceName" = inbox."instanceName"
+                AND message."externalMessageId" = inbox."externalMessageId"
+              JOIN "conversations" conversation ON conversation."id" = message."conversationId"
+                AND conversation."userId" = inbox."orderingUserId"
+              WHERE message."id" = ${event.aggregateId} AND inbox."turnProcessedAt" IS NOT NULL
+              LIMIT 1
+            `;
+        if (event.status === OutboxStatus.DEAD_LETTER || closed.length > 0)
+          throw new ConflictException(
+            'Turno encerrado não pode ser reenfileirado; solicite uma nova mensagem ao cliente',
+          );
       }
 
       const recovered = await transaction.outboxEvent.update({

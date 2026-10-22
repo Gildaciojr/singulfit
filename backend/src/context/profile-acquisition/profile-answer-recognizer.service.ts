@@ -719,7 +719,9 @@ export class ProfileAnswerRecognizerService {
     ];
     // "não tenho halteres, só elástico": a negated clause removes, never adds.
     const { affirmed, denied } = this.polarMentions(value, (clause) =>
-      options.filter(([, pattern]) => pattern.test(clause)).map(([code]) => code),
+      options
+        .filter(([, pattern]) => pattern.test(clause))
+        .map(([code]) => code),
     );
     const matches = [...affirmed].filter((code) => !denied.has(code));
     return matches.length > 0 ? Object.freeze([...matches].sort()) : undefined;
@@ -829,22 +831,30 @@ export class ProfileAnswerRecognizerService {
       : undefined;
   }
 
-  /** Clauses split at punctuation and contrast; "menos/exceto" open a denial. */
+  /** A comma can continue a denied list. Only an explicit affirmative clause
+   * or a contrast reopens affirmation; "menos/exceto" open a denial. */
   private polarMentions(
     value: string,
     mentioned: (clause: string) => readonly string[],
   ): { readonly affirmed: Set<string>; readonly denied: Set<string> } {
     const affirmed = new Set<string>();
     const denied = new Set<string>();
+    let denying = false;
     for (const clause of value
-      .split(/[,;.!?]|\b(?:mas|porem)\b|(?=\b(?:menos|exceto|tirando)\b)/u)
+      .split(/[,;.!?]|(?=\b(?:mas|porem|menos|exceto|tirando)\b)/u)
       .map((part) => part.trim())
       .filter(Boolean)) {
-      const target = /\b(?:nao|sem|nunca|nem|menos|exceto|tirando)\b/u.test(
-        clause,
-      )
-        ? denied
-        : affirmed;
+      const explicitDenial =
+        /\b(?:nao|sem|nunca|nem|menos|exceto|tirando)\b/u.test(clause);
+      const explicitAffirmation =
+        /^(?:mas|porem)\b/u.test(clause) ||
+        /^(?:eu\s+)?(?:so|somente|apenas|com)\b/u.test(clause) ||
+        /\b(?:tenho|possuo|uso|utilizo|disponho|posso|consigo|poderei|treino|disponivel|disponiveis|livre|livres|sim)\b/u.test(
+          clause,
+        );
+      if (explicitDenial) denying = true;
+      else if (explicitAffirmation) denying = false;
+      const target = denying ? denied : affirmed;
       for (const item of mentioned(clause)) target.add(item);
     }
     return { affirmed, denied };

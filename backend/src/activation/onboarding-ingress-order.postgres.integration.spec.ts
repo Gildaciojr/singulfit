@@ -23,9 +23,25 @@ import { ActivationOnboardingService } from './activation-onboarding.service';
 import { admitOrderedText } from './onboarding-ingress-order';
 
 const url = process.env.SINGULFIT_P0_INTEGRATION_DATABASE_URL;
+const a2Disposable =
+  process.env.SINGULFIT_P0_ISOLATION === 'A2_EXCLUSIVE_DISPOSABLE';
+const a2Addresses = (process.env.SINGULFIT_P0_A2_SERVER_ADDRESSES ?? '')
+  .split(',')
+  .filter(Boolean);
+const attestedA2 =
+  a2Disposable &&
+  /^postgresql:\/\/codex_a2:[a-zA-Z0-9_]+@127\.0\.0\.1:55473\/singulfit_macro_consolidated_a2\?schema=public$/u.test(
+    url ?? '',
+  ) &&
+  a2Addresses.length > 0 &&
+  a2Addresses.every((address) =>
+    /^\d{1,3}(?:\.\d{1,3}){3}\/32$/u.test(address),
+  );
 if (
   url &&
-  (process.env.SINGULFIT_P0_ISOLATION !== 'NO_NETWORK_DISPOSABLE' ||
+  !attestedA2 &&
+  (a2Disposable ||
+    process.env.SINGULFIT_P0_ISOLATION !== 'NO_NETWORK_DISPOSABLE' ||
     !/^postgresql:\/\/sf_p0_local:[a-zA-Z0-9_]+@127\.0\.0\.1:5432\/sf_p0_closure\?schema=public$/u.test(
       url,
     ))
@@ -106,8 +122,11 @@ if (
       SELECT version(), current_database() AS database, inet_server_addr()::text AS address
     `;
       expect(identity.version).toContain('PostgreSQL 16.');
-      expect(identity.database).toBe('sf_p0_closure');
-      expect(identity.address).toBe('127.0.0.1/32');
+      expect(identity.database).toBe(
+        attestedA2 ? 'singulfit_macro_consolidated_a2' : 'sf_p0_closure',
+      );
+      if (attestedA2) expect(a2Addresses).toContain(identity.address);
+      else expect(identity.address).toBe('127.0.0.1/32');
     });
     beforeEach(async () => {
       jest.restoreAllMocks();
@@ -504,17 +523,22 @@ if (
       ).not.toBeNull();
       expect(
         await prisma.systemEvent.count({
-          where: { eventType: 'ORDERED_TURN_TERMINATED' },
+          where: {
+            eventType: 'ORDERED_TURN_TERMINATED',
+            metadata: { path: ['outboxEventId'], equals: parent.id },
+          },
         }),
       ).toBe(1);
       await expect(consume(b)).resolves.toBeDefined();
-      // An administrative retry stays audited; the closed turn is never reprocessed out of order.
-      await outbox.retry(parent.id, 'ordering-user-2');
+      // A new message is required; a terminal turn cannot be replayed out of order.
+      await expect(outbox.retry(parent.id, 'ordering-user-2')).rejects.toThrow(
+        'Turno encerrado',
+      );
       expect(
         await prisma.auditLog.count({
           where: { entityId: parent.id, action: 'OUTBOX_RETRIED' },
         }),
-      ).toBe(1);
+      ).toBe(0);
     });
 
     it('rolls back reconciliation when operational recording fails', async () => {
@@ -550,7 +574,7 @@ if (
       ).toMatchObject({ admissionSequence: 1, turnProcessedAt: null });
     });
 
-    it('uses bounded outbox retries for transient identity absence and recovers through the audited retry route', async () => {
+    it('bounds identity-absence retries, closes the lost turn and accepts a fresh message', async () => {
       const a = await admit('28');
       const registry = new EventHandlerRegistry();
       registry.register(INTERNAL_EVENT.WHATSAPP_MESSAGE_RECEIVED, (event) =>
@@ -580,18 +604,19 @@ if (
         }),
       ).toBe(0);
       lookup.mockRestore();
-      await outbox.retry(parent.id, 'ordering-user-2');
-      await dispatcher.drain([INTERNAL_EVENT.WHATSAPP_MESSAGE_RECEIVED]);
+      await expect(outbox.retry(parent.id, 'ordering-user-2')).rejects.toThrow(
+        'Turno encerrado',
+      );
       expect(
         await prisma.outboxEvent.findUniqueOrThrow({
           where: { id: parent.id },
         }),
-      ).toMatchObject({ status: 'PROCESSED', attempts: 1 });
+      ).toMatchObject({ status: 'DEAD_LETTER', attempts: 2 });
       expect(
         await prisma.auditLog.count({
           where: { entityId: parent.id, action: 'OUTBOX_RETRIED' },
         }),
-      ).toBe(1);
+      ).toBe(0);
       expect(
         await prisma.evolutionInboundEvent.findUniqueOrThrow({
           where: { id: a.id },
@@ -599,8 +624,10 @@ if (
       ).toMatchObject({
         orderingUserId: 'ordering-user-1',
         admissionSequence: 1,
-        turnProcessedAt: null,
+        turnProcessedAt: expect.any(Date),
       });
+      const fresh = await materialize(await admit('28'));
+      await expect(consume(fresh)).resolves.toBeDefined();
     });
 
     it('repairs partial materialization but never rebinds a falsely processed admission to a different owner', async () => {
@@ -774,6 +801,7 @@ if (
             where: {
               source: 'ONBOARDING_INGRESS',
               eventType: 'ORDERED_TURN_TERMINATED',
+              metadata: { path: ['inboxEventId'], equals: a.id },
             },
           }),
         ).toBe(1);

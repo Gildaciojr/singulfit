@@ -86,6 +86,7 @@ describe('OutboxService', () => {
   function createSubject() {
     const transaction = {
       $executeRaw: jest.fn().mockResolvedValue(0),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       outboxEvent: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn(),
@@ -191,7 +192,9 @@ describe('OutboxService', () => {
         create: jest.fn().mockResolvedValue({ id: 'notice-id' }),
       },
       automationRule: {
-        findUnique: jest.fn().mockResolvedValue({ id: 'rule-id', enabled: true }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: 'rule-id', enabled: true }),
       },
       userAutomationPreference: { upsert: jest.fn() },
     });
@@ -258,5 +261,36 @@ describe('OutboxService', () => {
         eventType: 'EVENT_RECOVERED',
       }),
     );
+  });
+
+  it.each([
+    INTERNAL_EVENT.WHATSAPP_MESSAGE_RECEIVED,
+    INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED,
+  ])('does not reopen a terminal customer turn (%s)', async (eventType) => {
+    const subject = createSubject();
+    subject.transaction.outboxEvent.findUnique.mockResolvedValue({
+      ...event(10),
+      eventType,
+      status: OutboxStatus.DEAD_LETTER,
+    });
+    await expect(
+      subject.service.retry('outbox-id', 'admin-id'),
+    ).rejects.toThrow('Turno encerrado');
+    expect(subject.transaction.outboxEvent.update).not.toHaveBeenCalled();
+    expect(subject.auditService.recordInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not reopen a failed event whose customer turn already completed', async () => {
+    const subject = createSubject();
+    subject.transaction.outboxEvent.findUnique.mockResolvedValue({
+      ...event(1),
+      eventType: INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED,
+      status: OutboxStatus.FAILED,
+    });
+    subject.transaction.$queryRaw.mockResolvedValue([{ id: 'closed-inbox' }]);
+    await expect(
+      subject.service.retry('outbox-id', 'admin-id'),
+    ).rejects.toThrow('Turno encerrado');
+    expect(subject.transaction.outboxEvent.update).not.toHaveBeenCalled();
   });
 });

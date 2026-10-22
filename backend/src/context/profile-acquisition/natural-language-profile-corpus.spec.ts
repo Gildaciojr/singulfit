@@ -9,18 +9,65 @@ const registry = new CoachProfileFieldRegistryService();
 const questions = new ProfileQuestionSpecificationService(registry);
 const recognizer = new ProfileAnswerRecognizerService(registry);
 const recognize = (field: F, text: string) =>
-  recognizer.recognize(questions.forField(field, 'MISSING_CONTEXTUAL_FIELD'), text);
+  recognizer.recognize(
+    questions.forField(field, 'MISSING_CONTEXTUAL_FIELD'),
+    text,
+  );
 
 describe('natural language profile corpus (B1)', () => {
   describe('critical: a denied item is never recorded', () => {
     it.each([
-      [F.AVAILABLE_EQUIPMENT, 'não tenho halteres, só elástico', ['RESISTANCE_BAND']],
-      [F.AVAILABLE_EQUIPMENT, 'tenho halteres mas não tenho banco', ['DUMBBELL']],
-      [F.AVAILABLE_EQUIPMENT, 'sem kettlebell, com halteres e banco', ['BENCH', 'DUMBBELL']],
-      [F.AVAILABLE_TRAINING_DAYS, 'não posso segunda; terça e quinta posso', ['TUESDAY', 'THURSDAY']],
+      [
+        F.AVAILABLE_EQUIPMENT,
+        'não tenho halteres, só elástico',
+        ['RESISTANCE_BAND'],
+      ],
+      [
+        F.AVAILABLE_EQUIPMENT,
+        'tenho halteres mas não tenho banco',
+        ['DUMBBELL'],
+      ],
+      [
+        F.AVAILABLE_EQUIPMENT,
+        'sem kettlebell, com halteres e banco',
+        ['BENCH', 'DUMBBELL'],
+      ],
+      [
+        F.AVAILABLE_EQUIPMENT,
+        'não tenho halteres, barra ou kettlebell, só elástico',
+        ['RESISTANCE_BAND'],
+      ],
+      [
+        F.AVAILABLE_EQUIPMENT,
+        'não tenho halteres, barra ou kettlebell mas tenho banco',
+        ['BENCH'],
+      ],
+      [
+        F.AVAILABLE_TRAINING_DAYS,
+        'não posso segunda; terça e quinta posso',
+        ['TUESDAY', 'THURSDAY'],
+      ],
       [F.AVAILABLE_TRAINING_DAYS, 'segunda não, quarta sim', ['WEDNESDAY']],
-      [F.AVAILABLE_TRAINING_DAYS, 'todos os dias menos domingo', ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY']],
-      [F.AVAILABLE_TRAINING_DAYS, 'segunda a sexta, exceto quarta', ['MONDAY', 'TUESDAY', 'THURSDAY', 'FRIDAY']],
+      [
+        F.AVAILABLE_TRAINING_DAYS,
+        'todos os dias menos domingo',
+        ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'],
+      ],
+      [
+        F.AVAILABLE_TRAINING_DAYS,
+        'segunda a sexta, exceto quarta',
+        ['MONDAY', 'TUESDAY', 'THURSDAY', 'FRIDAY'],
+      ],
+      [
+        F.AVAILABLE_TRAINING_DAYS,
+        'não posso segunda, quarta e sexta; terça e quinta posso',
+        ['TUESDAY', 'THURSDAY'],
+      ],
+      [
+        F.AVAILABLE_TRAINING_DAYS,
+        'não posso segunda, terça posso',
+        ['TUESDAY'],
+      ],
     ] as const)('%s "%s" -> %j', (field, text, value) => {
       expect(recognize(field, text)).toMatchObject({
         disposition: 'RECOGNIZED',
@@ -32,13 +79,21 @@ describe('natural language profile corpus (B1)', () => {
       [F.TRAINING_EXPERIENCE, 'não sou iniciante'],
       [F.AVAILABLE_TRAINING_DAYS, 'não posso segunda'],
       [F.AVAILABLE_EQUIPMENT, 'não tenho halteres'],
-    ])('%s "%s" asks again instead of recording the denied value', (field, text) => {
-      expect(recognize(field, text).disposition).not.toBe('RECOGNIZED');
-    });
+      [F.AVAILABLE_EQUIPMENT, 'não tenho halteres, barra ou kettlebell'],
+      [F.AVAILABLE_TRAINING_DAYS, 'não posso segunda, quarta e sexta'],
+    ])(
+      '%s "%s" asks again instead of recording the denied value',
+      (field, text) => {
+        expect(recognize(field, text).disposition).not.toBe('RECOGNIZED');
+      },
+    );
 
     it('a level stated after a denial wins: "não sou iniciante, sou intermediário"', () => {
       expect(
-        recognize(F.TRAINING_EXPERIENCE, 'não sou iniciante, sou intermediário'),
+        recognize(
+          F.TRAINING_EXPERIENCE,
+          'não sou iniciante, sou intermediário',
+        ),
       ).toMatchObject({ disposition: 'RECOGNIZED', value: 'INTERMEDIATE' });
     });
 
@@ -72,9 +127,17 @@ describe('natural language profile corpus (B1)', () => {
       [F.TRAINING_TIME, '18:30', '18:30'],
       [F.TRAINING_TIME, 'seis e meia da manhã', '06:30'],
       [F.TRAINING_TIME, 'meio-dia', '12:00'],
-      [F.AVAILABLE_TRAINING_DAYS, 'segunda a sexta', ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY']],
+      [
+        F.AVAILABLE_TRAINING_DAYS,
+        'segunda a sexta',
+        ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
+      ],
       [F.AVAILABLE_TRAINING_DAYS, 'só fim de semana', ['SATURDAY', 'SUNDAY']],
-      [F.AVAILABLE_TRAINING_DAYS, 'segunda, quarta e sexta', ['MONDAY', 'WEDNESDAY', 'FRIDAY']],
+      [
+        F.AVAILABLE_TRAINING_DAYS,
+        'segunda, quarta e sexta',
+        ['MONDAY', 'WEDNESDAY', 'FRIDAY'],
+      ],
       [F.TRAINING_EXPERIENCE, 'sou intermediário', 'INTERMEDIATE'],
     ] as const)('%s "%s" -> %j', (field, text, value) => {
       expect(recognize(field, text)).toMatchObject({
