@@ -1697,6 +1697,55 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
     );
   });
 
+  it('asks the pending question again when the user repeats an independent request without answering', async () => {
+    const test = subject('INTERNAL');
+
+    test.prisma.message.findFirst.mockReset();
+    test.prisma.message.findFirst
+      .mockResolvedValueOnce({
+        id: 'repeated-workout-request-id',
+        conversationId: 'conversation-id',
+        replyToExternalMessageId: null,
+      })
+      .mockResolvedValueOnce({ id: 'source-message-id' });
+
+    test.prisma.coachProfileAcquisitionCycle.findFirst.mockReset();
+    test.prisma.coachProfileAcquisitionCycle.findFirst.mockResolvedValue(
+      activeCycle({
+        origin: 'WORKOUT_V2_PRODUCTIVE_GENERATION:root-workout-message-id',
+      }),
+    );
+
+    test.prisma.outboundMessage.findMany.mockReset().mockResolvedValueOnce([
+      {
+        id: 'original-question-outbound-id',
+        externalMessageId: 'original-question-external-id',
+        sentAt,
+        sourceMessageId: 'source-message-id',
+      },
+    ]);
+    test.prisma.outboundMessage.findFirst.mockResolvedValue(null);
+    test.prisma.scheduledMessage.findFirst.mockResolvedValue(null);
+
+    await expect(
+      test.service.requestWorkoutClarification({
+        userId: 'admin-id',
+        sourceMessageId: 'repeated-workout-request-id',
+        originalRequestMessageId: 'repeated-workout-root-id',
+        referenceDate: answerAt,
+      }),
+    ).resolves.toMatchObject({
+      questionCreated: true,
+      reason: 'QUESTION_PREPARED',
+      cycleId: 'superseded-cycle-id',
+    });
+
+    expect(test.cycles.supersedeActiveAndPrepare).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedActiveCycleId: 'cycle-id' }),
+    );
+    expect(test.eventBus.publish).toHaveBeenCalledTimes(1);
+  });
+
   it('does not supersede while the active productive response is PROCESSING, even with a critical fence', async () => {
     const test = subject('INTERNAL');
 
@@ -3076,7 +3125,7 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
       });
       expect(t.s.mutationService.execute).not.toHaveBeenCalled();
       expect(t.published().join(' ')).toContain(
-        'Seu perfil está como corrida. Quer um treino de corrida ou prefere força/academia?',
+        'Seu perfil está como corrida. Quer um treino de corrida? Se preferir, diga: academia, crossfit ou treino em casa.',
       );
     });
 
@@ -3107,7 +3156,7 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
         });
         expect(t.s.mutationService.execute).not.toHaveBeenCalled();
         expect(t.published().join(' ')).toContain(
-          'Hoje você consegue correr quantos km sem parar? Se ainda não corre, responda 0.',
+          'Hoje você consegue correr quantos km sem parar? Responda com a unidade (ex.: 2 km ou 500 m), ou 0 se ainda não corre.',
         );
       },
     );

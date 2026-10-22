@@ -1932,7 +1932,13 @@ export class ProfileAcquisitionInternalRolloutService {
       replyToExternalMessageId: null,
     });
 
-    return state === 'FENCED';
+    // A message that reached this point was already refused as an answer by the
+    // capture step, so an unanswered plain question must be asked again instead
+    // of leaving the user without a reply. A failed-reprompt cycle stays recoverable.
+    return (
+      state === 'FENCED' ||
+      (state === 'CONTEXTUAL' && !cycle.resultCode?.startsWith('REPROMPT:'))
+    );
   }
 
   private async responseIsContextual(

@@ -151,7 +151,7 @@ describe('running modality and capacity acquisition (20/10)', () => {
       [
         'PROFILE_RUNNING_CONFIRMATION',
         'RUNNING_MODALITY_CONFIRMATION',
-        'Seu perfil está como corrida. Quer um treino de corrida ou prefere força/academia?',
+        'Seu perfil está como corrida. Quer um treino de corrida? Se preferir, diga: academia, crossfit ou treino em casa.',
       ],
       [
         'RUNNING_CAPACITY_ZERO_WALKING_OFFER',
@@ -189,7 +189,7 @@ describe('running modality and capacity acquisition (20/10)', () => {
           ),
         ).text,
       ).toBe(
-        'Hoje você consegue correr quantos km sem parar? Se ainda não corre, responda 0.',
+        'Hoje você consegue correr quantos km sem parar? Responda com a unidade (ex.: 2 km ou 500 m), ou 0 se ainda não corre.',
       );
     });
 

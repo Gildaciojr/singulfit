@@ -931,7 +931,12 @@ export class CoachPlanningExecutionService {
             runtime?.currentMessage ?? '',
             baseProfileAcquisitionContext,
           ),
-          ...(await this.runningGate(userId, snapshot, declaredWorkoutContext)),
+          ...(await this.runningGate(
+            userId,
+            snapshot,
+            declaredWorkoutContext,
+            runtime,
+          )),
         })
       : baseProfileAcquisitionContext;
     const adaptiveDecision = this.collector.decide(
@@ -1006,6 +1011,7 @@ export class CoachPlanningExecutionService {
     userId: string,
     snapshot: CoachProfileSnapshot,
     declared: WorkoutRecognizedContext | undefined,
+    runtime: CoachPlanningRuntimeContext | undefined,
   ) {
     const declaredModality =
       declared?.modality &&
@@ -1035,34 +1041,35 @@ export class CoachPlanningExecutionService {
       profileModalityExplicit:
         declaredModality !== null || profileModality !== 'RUNNING'
           ? true
-          : await this.profileModalityExplicit(userId),
+          : await this.modalityConfirmedForRequest(userId, runtime),
       runningCapacityKm: declaredCapacity ?? storedCapacity,
     });
   }
 
-  /** Only this user's own active value; an answer or profile edit by the user counts. */
-  private async profileModalityExplicit(userId: string): Promise<boolean> {
+  /**
+   * A generic request never assumes the saved running: the user is asked once
+   * per request. The answered question of this very request ends that loop,
+   * including an unchanged value, which is stored as an inactive row.
+   */
+  private async modalityConfirmedForRequest(
+    userId: string,
+    runtime: CoachPlanningRuntimeContext | undefined,
+  ): Promise<boolean> {
     if (!this.prisma) return true;
-    const value = await this.prisma.coachProfileFieldValue.findFirst({
+    const requestId = runtime?.originalRequestMessageId;
+    if (!requestId) return false;
+    const cycle = await this.prisma.coachProfileAcquisitionCycle.findFirst({
       where: {
         userId,
         field: CoachProfileAcquisitionField.TRAINING_MODALITY,
-        isActive: true,
-        // Same row the snapshot projects: an active CONFIRMED value wins.
-        status: CoachProfileValueStatus.CONFIRMED,
+        questionKind: 'RUNNING_MODALITY_CONFIRMATION',
+        active: false,
+        status: { in: ['ANSWERED', 'COMPLETED'] },
+        origin: { endsWith: `:${requestId}` },
       },
-      orderBy: { updatedAt: 'desc' },
-      select: { source: true, status: true },
+      select: { id: true },
     });
-    const explicitSources: readonly CoachProfileValueSource[] = [
-      CoachProfileValueSource.USER_CONFIRMED,
-      CoachProfileValueSource.USER_REPORTED,
-      CoachProfileValueSource.PROFILE_UPDATE,
-    ];
-    return (
-      value?.status === CoachProfileValueStatus.CONFIRMED &&
-      explicitSources.includes(value.source)
-    );
+    return cycle !== null;
   }
 
   private async modalityAnsweredAfterRequest(

@@ -156,7 +156,7 @@ const TEMPLATE: Readonly<Record<CoachProfileAcquisitionField, string>> =
     TARGET_DISTANCE:
       'Qual distância você quer conseguir completar? Pode responder em km.',
     CURRENT_RUNNING_DISTANCE:
-      'Hoje você consegue correr quantos km sem parar? Se ainda não corre, responda 0.',
+      'Hoje você consegue correr quantos km sem parar? Responda com a unidade (ex.: 2 km ou 500 m), ou 0 se ainda não corre.',
   });
 
 @Injectable()
@@ -302,7 +302,7 @@ export class ProfileQuestionRealizerService {
       templateVersion: specification.version,
       text:
         specification.questionKind === 'RUNNING_MODALITY_CONFIRMATION'
-          ? 'Seu perfil está como corrida. Quer um treino de corrida ou prefere força/academia?'
+          ? 'Seu perfil está como corrida. Quer um treino de corrida? Se preferir, diga: academia, crossfit ou treino em casa.'
           : specification.questionKind === 'WALKING_OFFER'
             ? 'Para começar a correr com segurança, posso montar um plano de caminhada progressiva. Quer?'
             : TEMPLATE[specification.field],

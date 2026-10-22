@@ -1874,6 +1874,7 @@ describe('CoachPlanningExecutionService', () => {
       }[];
       readonly answeredModality?: string;
       readonly originalRequestMessageId?: string;
+      readonly confirmedForRequest?: boolean;
     }) {
       const snapshot = Object.freeze({
         completion: Object.freeze({ overall: 'PARTIAL', sections: [] }),
@@ -1989,10 +1990,14 @@ describe('CoachPlanningExecutionService', () => {
         content: 'monta um treino pra mim agora',
         timestamp: new Date('2026-10-20T12:00:00Z'),
       });
+      const cycle = jest
+        .fn()
+        .mockResolvedValue(options.confirmedForRequest ? { id: 'cycle-id' } : null);
       Object.defineProperty(service, 'prisma', {
         value: {
           message: { findFirst: message },
           coachProfileFieldValue: { findFirst: fieldValue },
+          coachProfileAcquisitionCycle: { findFirst: cycle },
         },
       });
       const run = () =>
@@ -2013,10 +2018,10 @@ describe('CoachPlanningExecutionService', () => {
             conversationContext: Record<string, unknown>;
           }
         ).conversationContext;
-      return { run, context, fieldValue, message, workoutBuilder };
+      return { run, context, fieldValue, cycle, message, workoutBuilder };
     }
 
-    it('confirms a profile-only running that only came from onboarding', async () => {
+    it('confirms the saved running when the request does not name a modality', async () => {
       const s = runningSubject({
         profileModality: 'RUNNING',
         storedSource: 'ONBOARDING',
@@ -2025,49 +2030,47 @@ describe('CoachPlanningExecutionService', () => {
       expect(s.context()).toMatchObject({
         runningModalityPrompt: 'CONFIRM_PROFILE_RUNNING',
       });
-      expect(s.fieldValue).toHaveBeenCalledWith(
+    });
+
+    it.each(['USER_REPORTED', 'USER_CONFIRMED', 'PROFILE_UPDATE'])(
+      'still confirms a running the user chose earlier (%s) when the new request is generic',
+      async (storedSource) => {
+        const s = runningSubject({ profileModality: 'RUNNING', storedSource });
+        await s.run();
+        expect(s.context()).toMatchObject({
+          runningModalityPrompt: 'CONFIRM_PROFILE_RUNNING',
+        });
+        expect(s.context().requiresRunningCapacityProfile).toBeUndefined();
+      },
+    );
+
+    it('asks again for a continuation whose confirmation was never answered', async () => {
+      const s = runningSubject({
+        profileModality: 'RUNNING',
+        originalRequestMessageId: 'original-request-id',
+        confirmedForRequest: false,
+      });
+      await s.run();
+      expect(s.context()).toMatchObject({
+        runningModalityPrompt: 'CONFIRM_PROFILE_RUNNING',
+      });
+    });
+
+    it('does not loop once the user answered the running confirmation of this request', async () => {
+      const s = runningSubject({
+        profileModality: 'RUNNING',
+        originalRequestMessageId: 'original-request-id',
+        confirmedForRequest: true,
+      });
+      await s.run();
+      expect(s.cycle).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
             userId: 'user-id',
             field: 'TRAINING_MODALITY',
-            isActive: true,
+            questionKind: 'RUNNING_MODALITY_CONFIRMATION',
+            origin: { endsWith: ':original-request-id' },
           }),
-        }),
-      );
-    });
-
-    it.each(['USER_REPORTED', 'USER_CONFIRMED', 'PROFILE_UPDATE'])(
-      'does not ask again after the user chose running explicitly (%s)',
-      async (storedSource) => {
-        const s = runningSubject({ profileModality: 'RUNNING', storedSource });
-        await s.run();
-        expect(s.context().runningModalityPrompt).toBeUndefined();
-        expect(s.context()).toMatchObject({
-          requiresRunningCapacityProfile: true,
-        });
-      },
-    );
-
-    it('reads the confirmed user row even when a newer unconfirmed row is active', async () => {
-      const s = runningSubject({
-        profileModality: 'RUNNING',
-        storedRows: [
-          {
-            source: 'USER_REPORTED',
-            status: 'CONFIRMED',
-            updatedAt: new Date('2026-10-14T12:00:00Z'),
-          },
-          {
-            source: 'ONBOARDING',
-            status: 'ANSWERED_UNCONFIRMED',
-            updatedAt: new Date('2026-10-19T12:00:00Z'),
-          },
-        ],
-      });
-      await s.run();
-      expect(s.fieldValue).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ status: 'CONFIRMED' }),
         }),
       );
       expect(s.context().runningModalityPrompt).toBeUndefined();
@@ -2091,8 +2094,9 @@ describe('CoachPlanningExecutionService', () => {
     it('offers walking instead of running with capacity 0', async () => {
       const s = runningSubject({
         profileModality: 'RUNNING',
-        storedSource: 'USER_REPORTED',
         capacityKm: 0,
+        originalRequestMessageId: 'original-request-id',
+        confirmedForRequest: true,
       });
       await s.run();
       expect(s.context()).toMatchObject({
