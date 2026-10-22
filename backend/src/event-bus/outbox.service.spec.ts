@@ -176,6 +176,58 @@ describe('OutboxService', () => {
     );
   });
 
+  it('closes a dead customer turn in the same transaction, audited, so later turns are released', async () => {
+    const subject = createSubject();
+    Object.assign(subject.transaction, {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      message: {
+        findFirst: jest.fn().mockResolvedValue({
+          conversationId: 'conversation-id',
+          conversation: { userId: 'user-id', status: 'ACTIVE' },
+        }),
+      },
+      scheduledMessage: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'notice-id' }),
+      },
+      automationRule: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'rule-id', enabled: true }),
+      },
+      userAutomationPreference: { upsert: jest.fn() },
+    });
+    Object.assign(subject.transaction.outboxEvent, { create: jest.fn() });
+    const dead = {
+      ...event(10),
+      eventType: INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED,
+      aggregateType: 'MESSAGE',
+      aggregateId: 'message-id',
+    };
+
+    await subject.service.markFailed(dead, new Error('permanent'));
+
+    expect(subject.eventService.recordInTransaction).toHaveBeenCalledWith(
+      subject.transaction,
+      expect.objectContaining({
+        eventType: 'ORDERED_TURN_TERMINATED',
+        metadata: expect.objectContaining({
+          outboxEventId: dead.id,
+          turnClosed: true,
+          noticeScheduled: true,
+        }),
+      }),
+    );
+  });
+
+  it('does not touch ordering for a dead event that is not a customer turn', async () => {
+    const subject = createSubject();
+    await subject.service.markFailed(event(10), new Error('permanent'));
+    expect(subject.transaction.$executeRaw).not.toHaveBeenCalled();
+    expect(subject.eventService.recordInTransaction).not.toHaveBeenCalledWith(
+      subject.transaction,
+      expect.objectContaining({ eventType: 'ORDERED_TURN_TERMINATED' }),
+    );
+  });
+
   it('recovers a dead-letter event through the administrative action', async () => {
     const subject = createSubject();
     const deadLetter = {

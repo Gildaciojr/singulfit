@@ -15,6 +15,7 @@ import {
   OUTBOX_SOURCE,
   OUTBOX_SYSTEM_EVENT,
 } from './event-bus.constants';
+import { terminateOrderedTurn } from './ordered-turn-termination';
 
 export interface ClaimedOutboxEvent extends OutboxEvent {
   previousStatus: OutboxStatus;
@@ -177,6 +178,7 @@ export class OutboxService {
           message: 'Evento com lease expirado movido para dead letter',
           metadata: this.eventMetadata(event),
         });
+        await this.terminateDeadTurn(transaction, event, at);
       }
 
       const events = await transaction.$queryRaw<ClaimedOutboxEvent[]>`
@@ -397,6 +399,7 @@ export class OutboxService {
           nextAvailableAt: deadLetter ? null : nextAvailableAt.toISOString(),
         }),
       });
+      if (deadLetter) await this.terminateDeadTurn(transaction, event, failedAt);
 
       return true;
     });
@@ -495,6 +498,26 @@ export class OutboxService {
       status: OutboxStatus.PROCESSING,
       claimedAt: event.claimedAt,
     };
+  }
+
+  /** A dead customer turn never blocks the user's later turns (audited, with one notice). */
+  private async terminateDeadTurn(
+    transaction: Prisma.TransactionClient,
+    event: OutboxEvent,
+    at: Date,
+  ): Promise<void> {
+    const termination = await terminateOrderedTurn(transaction, event, at);
+    if (!termination) return;
+    await this.eventService.recordInTransaction(transaction, {
+      source: OUTBOX_SOURCE,
+      severity: Severity.WARNING,
+      eventType: OUTBOX_SYSTEM_EVENT.ORDERED_TURN_TERMINATED,
+      message: 'Turno encerrado após dead letter; turnos seguintes liberados',
+      metadata: this.eventMetadata(event, {
+        turnClosed: termination.turnClosed,
+        noticeScheduled: termination.noticeScheduled,
+      }),
+    });
   }
 
   private eventMetadata(

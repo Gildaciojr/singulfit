@@ -1,5 +1,5 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, Severity } from '@prisma/client';
 import { INTERNAL_EVENT } from '../event-bus/event-bus.constants';
 import { DeliveryPendingError } from '../event-bus/delivery-pending.error';
 
@@ -93,17 +93,20 @@ export async function assertOrderedTurn(
         'UNSEQUENCED_ONBOARDING_TURN: drain historical consumers before enabling REQUIRED',
       );
     if (mode === 'DRAIN') return receipt;
-    const pending = await transaction.evolutionInboundEvent.findFirst({
-      where: {
-        orderingUserId: userId,
-        admissionSequence: { not: null },
-        turnProcessedAt: null,
-      },
-      select: { id: true },
-    });
-    if (pending)
-      throw new DeliveryPendingError(`ORDERING_PREDECESSOR:${pending.id}`);
-    return receipt;
+    for (let closed = 0; closed < 100; closed += 1) {
+      const pending = await transaction.evolutionInboundEvent.findFirst({
+        where: {
+          orderingUserId: userId,
+          admissionSequence: { not: null },
+          turnProcessedAt: null,
+        },
+        orderBy: { admissionSequence: 'asc' },
+      });
+      if (!pending) return receipt;
+      if (!(await closeDeadTurn(transaction, pending)))
+        throw new DeliveryPendingError(`ORDERING_PREDECESSOR:${pending.id}`);
+    }
+    throw new ServiceUnavailableException('ORDERING_TERMINATION_LIMIT');
   }
   if (ingressOrderingMode() === 'DRAIN')
     throw new DeliveryPendingError(`ORDERING_DRAIN_BARRIER:${receipt.id}`);
@@ -118,49 +121,80 @@ export async function assertOrderedTurn(
       ON inbox."instanceName" = message."instanceName" AND inbox."externalMessageId" = message."externalMessageId"
     WHERE event."eventType" = ${INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED}
       AND conversation."userId" = ${userId} AND message."id" <> ${message.id}
-      AND event."status" <> 'PROCESSED'::"OutboxStatus"
+      AND event."status" NOT IN ('PROCESSED'::"OutboxStatus", 'DEAD_LETTER'::"OutboxStatus")
       AND inbox."admissionSequence" IS NULL
     LIMIT 1
   `;
-  if (historical[0]) {
-    if (historical[0].status === 'DEAD_LETTER')
-      throw new ServiceUnavailableException(
-        `ORDERING_HISTORICAL_DEAD_LETTER:${historical[0].id}`,
-      );
+  // A dead historical turn is terminal: only a turn still retrying waits.
+  if (historical[0])
     throw new DeliveryPendingError(
       `ORDERING_HISTORICAL_PREDECESSOR:${historical[0].id}`,
     );
-  }
-  const predecessor = await transaction.evolutionInboundEvent.findFirst({
-    where: {
-      orderingUserId: userId,
-      admissionSequence: { lt: receipt.admissionSequence },
-      turnProcessedAt: null,
-    },
-    orderBy: { admissionSequence: 'asc' },
-  });
-  if (predecessor) {
-    const blocked = await transaction.outboxEvent.findFirst({
+  for (let closed = 0; closed < 100; closed += 1) {
+    const predecessor = await transaction.evolutionInboundEvent.findFirst({
       where: {
-        eventType: INTERNAL_EVENT.WHATSAPP_MESSAGE_RECEIVED,
-        aggregateId: predecessor.id,
-        status: 'DEAD_LETTER',
+        orderingUserId: userId,
+        admissionSequence: { lt: receipt.admissionSequence },
+        turnProcessedAt: null,
       },
-      select: { id: true },
+      orderBy: { admissionSequence: 'asc' },
     });
-    const failedTurn = await transaction.$queryRaw<readonly { id: string }[]>`
-      SELECT event."id" FROM "outbox_events" event
-      JOIN "messages" message ON message."id" = event."aggregateId"
-      WHERE event."eventType" = ${INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED}
-        AND event."status" = 'DEAD_LETTER'::"OutboxStatus"
-        AND message."instanceName" = ${predecessor.instanceName}
-        AND message."externalMessageId" = ${predecessor.externalMessageId} LIMIT 1
-    `;
-    if (blocked || failedTurn[0])
-      throw new ServiceUnavailableException(
-        `ORDERING_DEAD_LETTER:${blocked?.id ?? failedTurn[0].id}`,
-      );
-    throw new DeliveryPendingError(`ORDERING_PREDECESSOR:${predecessor.id}`);
+    if (!predecessor) return receipt;
+    if (!(await closeDeadTurn(transaction, predecessor)))
+      throw new DeliveryPendingError(`ORDERING_PREDECESSOR:${predecessor.id}`);
   }
-  return receipt;
+  throw new ServiceUnavailableException('ORDERING_TERMINATION_LIMIT');
+}
+
+/**
+ * Turns that died before automatic termination existed are closed here, audited,
+ * so they never block later turns. New dead letters are closed by the Outbox.
+ * Returns false when the predecessor is still alive (pending or retrying).
+ */
+async function closeDeadTurn(
+  transaction: Prisma.TransactionClient,
+  predecessor: {
+    readonly id: string;
+    readonly instanceName: string;
+    readonly externalMessageId: string;
+  },
+): Promise<boolean> {
+  const blocked = await transaction.outboxEvent.findFirst({
+    where: {
+      eventType: INTERNAL_EVENT.WHATSAPP_MESSAGE_RECEIVED,
+      aggregateId: predecessor.id,
+      status: 'DEAD_LETTER',
+    },
+    select: { id: true },
+  });
+  const failedTurn = blocked
+    ? []
+    : await transaction.$queryRaw<readonly { id: string }[]>`
+        SELECT event."id" FROM "outbox_events" event
+        JOIN "messages" message ON message."id" = event."aggregateId"
+        WHERE event."eventType" = ${INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED}
+          AND event."status" = 'DEAD_LETTER'::"OutboxStatus"
+          AND message."instanceName" = ${predecessor.instanceName}
+          AND message."externalMessageId" = ${predecessor.externalMessageId} LIMIT 1
+      `;
+  const dead = blocked?.id ?? failedTurn[0]?.id;
+  if (!dead) return false;
+  await transaction.evolutionInboundEvent.updateMany({
+    where: { id: predecessor.id, turnProcessedAt: null },
+    data: { turnProcessedAt: new Date() },
+  });
+  await transaction.systemEvent.create({
+    data: {
+      source: 'ONBOARDING_INGRESS',
+      severity: Severity.WARNING,
+      eventType: 'ORDERED_TURN_TERMINATED',
+      message: 'Turno anterior em dead letter encerrado; turno atual liberado',
+      metadata: {
+        inboxEventId: predecessor.id,
+        deadOutboxEventId: dead,
+        legacy: true,
+      },
+    },
+  });
+  return true;
 }

@@ -472,7 +472,7 @@ if (
       ).toBeGreaterThan(0);
     });
 
-    it('bounds orphan retries, exposes a dead letter and uses audited administrative recovery', async () => {
+    it('bounds orphan retries, closes the dead turn with an audit and never blocks the next turn', async () => {
       const a = await admit('28');
       const b = await materialize(await admit('178'));
       await prisma.evolutionInboundEvent.update({
@@ -494,14 +494,27 @@ if (
         },
       });
       expect(parent.status).toBe('DEAD_LETTER');
-      await expect(consume(b)).rejects.toThrow('ORDERING_DEAD_LETTER');
+      // D1 (22/10): the dead turn is closed in the same transaction, audited.
+      expect(
+        (
+          await prisma.evolutionInboundEvent.findUniqueOrThrow({
+            where: { id: a.id },
+          })
+        ).turnProcessedAt,
+      ).not.toBeNull();
+      expect(
+        await prisma.systemEvent.count({
+          where: { eventType: 'ORDERED_TURN_TERMINATED' },
+        }),
+      ).toBe(1);
+      await expect(consume(b)).resolves.toBeDefined();
+      // An administrative retry stays audited; the closed turn is never reprocessed out of order.
       await outbox.retry(parent.id, 'ordering-user-2');
       expect(
         await prisma.auditLog.count({
           where: { entityId: parent.id, action: 'OUTBOX_RETRIED' },
         }),
       ).toBe(1);
-      await consume(await materialize(a));
     });
 
     it('rolls back reconciliation when operational recording fails', async () => {
@@ -731,7 +744,7 @@ if (
     });
 
     it.each(['INBOX', 'TURN'] as const)(
-      'makes a %s dead-letter predecessor operationally explicit',
+      'closes a legacy %s dead-letter predecessor with an audit and releases the next turn',
       async (domain) => {
         const a = await admit('28');
         const b = await materialize(await admit('178'));
@@ -746,17 +759,24 @@ if (
           },
           data: { status: 'DEAD_LETTER' },
         });
-        await expect(consume(b)).rejects.toThrow('ORDERING_DEAD_LETTER:');
-        expect(
-          (await onboarding.get('ordering-user-1'))?.content.answers.age,
-        ).toBeNull();
+        // D1 (22/10): a turn that died before automatic termination is closed
+        // in the ordering transaction, audited, and never blocks the next turn.
+        await expect(consume(b)).resolves.toBeDefined();
         expect(
           (
             await prisma.evolutionInboundEvent.findUniqueOrThrow({
               where: { id: a.id },
             })
           ).turnProcessedAt,
-        ).toBeNull();
+        ).not.toBeNull();
+        expect(
+          await prisma.systemEvent.count({
+            where: {
+              source: 'ONBOARDING_INGRESS',
+              eventType: 'ORDERED_TURN_TERMINATED',
+            },
+          }),
+        ).toBe(1);
       },
     );
 
