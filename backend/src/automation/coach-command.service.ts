@@ -17,7 +17,6 @@ import {
 import { EventBusService } from '../event-bus/event-bus.service';
 import { INTERNAL_EVENT } from '../event-bus/event-bus.constants';
 import { PrismaService } from '../prisma/prisma.service';
-import { AUTOMATION_RULE_CODES } from './automation.constants';
 import { ConversationGoalShadowPipelineService } from './conversation-goal-shadow-pipeline.service';
 import {
   ConversationRuntimeIntegrationService,
@@ -68,6 +67,7 @@ export interface ProcessCoachCommandResult {
 }
 
 import { WorkoutSessionLogService } from './workout-session-log.service';
+import { requestedDeliveryRule } from './requested-delivery-rule';
 @Injectable()
 export class CoachCommandService {
   constructor(
@@ -1329,13 +1329,10 @@ export class CoachCommandService {
       );
       return;
     }
-    const rule = await db.automationRule.findUnique({
-      where: {
-        code: AUTOMATION_RULE_CODES.DAILY_COACH,
-      },
-    });
+    // B4: a requested reply never depends on the proactive DAILY_COACH rule.
+    const rule = await requestedDeliveryRule(db);
 
-    if (!rule || !rule.enabled) {
+    if (!rule) {
       throw new Error('Regra de automação indisponível');
     }
 
@@ -1376,6 +1373,7 @@ export class CoachCommandService {
           existing,
           input,
           rule.id,
+          rule.code,
         );
         if (canonical && !this.continuations?.enabled(input.userId))
           throw new Error('Continuation runtime disabled before replay commit');
@@ -1430,6 +1428,7 @@ export class CoachCommandService {
         scheduledMessages,
         input,
         rule.id,
+        rule.code,
       );
       if (canonical && !this.continuations?.enabled(input.userId))
         throw new Error(
@@ -1449,6 +1448,7 @@ export class CoachCommandService {
     }[],
     input: { userId: string; messageId: string; intent: CoachCommandIntent },
     ruleId: string,
+    ruleCode: string,
   ): Promise<void> {
     const ordered = messages.every(
       (message) =>
@@ -1478,7 +1478,7 @@ export class CoachCommandService {
               : { scheduledMessageId: group[0].id }),
             userId: input.userId,
             automationRuleId: ruleId,
-            ruleCode: AUTOMATION_RULE_CODES.DAILY_COACH,
+            ruleCode,
             source: 'WHATSAPP_COACH_COMMAND',
             sourceMessageId: input.messageId,
             intent: input.intent,

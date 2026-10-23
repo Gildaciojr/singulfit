@@ -7,7 +7,14 @@ import {
 
 const at = new Date('2026-10-22T19:08:07.000Z');
 
-function tx(options: { closed?: number; rule?: boolean; existing?: boolean } = {}) {
+function tx(
+  options: {
+    closed?: number;
+    rule?: boolean;
+    requested?: boolean;
+    existing?: boolean;
+  } = {},
+) {
   return {
     $executeRaw: jest.fn().mockResolvedValue(options.closed ?? 1),
     message: {
@@ -34,8 +41,16 @@ function tx(options: { closed?: number; rule?: boolean; existing?: boolean } = {
       findUnique: jest
         .fn()
         .mockResolvedValue(
-          options.rule === false ? null : { id: 'rule-id', enabled: true },
+          options.rule === false
+            ? null
+            : { id: 'rule-id', code: 'DAILY_COACH', enabled: true },
         ),
+      // B4: fallback when DAILY_COACH is off or missing.
+      upsert: jest.fn().mockResolvedValue({
+        id: 'requested-rule-id',
+        code: 'REQUESTED_REPLY',
+        enabled: options.requested === true,
+      }),
     },
     userAutomationPreference: { upsert: jest.fn() },
     outboxEvent: { create: jest.fn() },
@@ -92,7 +107,25 @@ describe('terminateOrderedTurn (D1, 22/10)', () => {
     expect(t.outboxEvent.create).not.toHaveBeenCalled();
   });
 
-  it('still closes the turn when the delivery rule is unavailable', async () => {
+  it('B4: delivers through REQUESTED_REPLY when DAILY_COACH is off', async () => {
+    const t = tx({ rule: false, requested: true });
+    await expect(
+      terminateOrderedTurn(
+        t as never,
+        {
+          id: 'dead-event',
+          eventType: INTERNAL_EVENT.COACH_ONBOARDING_TEXT_RECEIVED,
+          aggregateId: 'message-id',
+        },
+        at,
+      ),
+    ).resolves.toEqual({ turnClosed: true, noticeScheduled: true });
+    expect(t.scheduledMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ automationRuleId: 'requested-rule-id' }),
+    });
+  });
+
+  it('still closes the turn when every delivery rule is unavailable', async () => {
     const t = tx({ rule: false });
     await expect(
       terminateOrderedTurn(

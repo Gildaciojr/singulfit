@@ -19,7 +19,6 @@ import {
   intakeEvidence,
   intakeNeedsClarification,
 } from '../nutrition/nutrition-intake-evidence.policy';
-import { AUTOMATION_RULE_CODES } from './automation.constants';
 import { CoachProactiveSchedulePolicy } from './coach-proactive-schedule.policy';
 import { WorkoutSessionLogService } from './workout-session-log.service';
 import {
@@ -28,6 +27,8 @@ import {
   COACH_PROACTIVE_RESPONSE_WINDOW_HOURS,
   type CoachProactiveIntent,
 } from './coach-proactive.contract';
+
+import { requestedDeliveryRule } from './requested-delivery-rule';
 
 const RESPONSE_SOURCE = 'COACH_PROACTIVE_RESPONSE_V1';
 const RESPONSE_WINDOW_MS =
@@ -437,11 +438,9 @@ export class CoachProactiveResponseService {
           scheduledFor: input.message.timestamp,
         },
       });
-      const rule = await transaction.automationRule.findUnique({
-        where: { code: AUTOMATION_RULE_CODES.DAILY_COACH },
-        select: { id: true, enabled: true },
-      });
-      if (!rule?.enabled) throw new Error('Regra de automação indisponível');
+      // B4: the reply the customer asked for never depends on DAILY_COACH.
+      const rule = await requestedDeliveryRule(transaction);
+      if (!rule) throw new Error('Regra de automação indisponível');
       const scheduledFor = new Date(
         input.message.timestamp.getTime() + this.stableOffset(input.message.id),
       );
@@ -481,7 +480,7 @@ export class CoachProactiveResponseService {
             scheduledMessageId: scheduled.id,
             userId: input.userId,
             automationRuleId: rule.id,
-            ruleCode: AUTOMATION_RULE_CODES.DAILY_COACH,
+            ruleCode: rule.code,
             source: RESPONSE_SOURCE,
             sourceMessageId: input.message.id,
             outcome: input.outcome,

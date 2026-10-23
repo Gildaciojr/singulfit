@@ -49,6 +49,8 @@ describe('AutomationService', () => {
   });
   function createSubject(options?: {
     dailyCoach?: boolean;
+    ruleCode?: string;
+    ruleEnabled?: boolean;
     remindersEnabled?: boolean;
     workoutReminderEnabled?: boolean;
     gatewayFailure?: boolean;
@@ -75,13 +77,15 @@ describe('AutomationService', () => {
     };
     const rule = {
       id: 'rule-id',
-      code: options?.subscriptionLifecycleNotice
-        ? AUTOMATION_RULE_CODES.SUBSCRIPTION_LIFECYCLE
-        : options?.dailyCoach
-          ? AUTOMATION_RULE_CODES.DAILY_COACH
-          : AUTOMATION_RULE_CODES.DAILY_WORKOUT,
+      code:
+        options?.ruleCode ??
+        (options?.subscriptionLifecycleNotice
+          ? AUTOMATION_RULE_CODES.SUBSCRIPTION_LIFECYCLE
+          : options?.dailyCoach
+            ? AUTOMATION_RULE_CODES.DAILY_COACH
+            : AUTOMATION_RULE_CODES.DAILY_WORKOUT),
       name: 'Treino do dia',
-      enabled: true,
+      enabled: options?.ruleEnabled ?? true,
     };
     const scheduledMessage = {
       id: 'scheduled-id',
@@ -976,6 +980,65 @@ describe('AutomationService', () => {
           ...((subject.transaction as Record<string, unknown>).outboxEvent as object),
           findFirst: jest.fn().mockResolvedValue(dead),
         },
+      });
+      await expect(
+        subject.service.sendScheduledMessage(
+          'scheduled-id',
+          new Date('2026-06-10T13:00:00.000Z'),
+        ),
+      ).resolves.toEqual(expect.objectContaining({ status }));
+      expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
+    },
+  );
+
+  // B4 (23/10): requested replies never depend on the proactive DAILY_COACH
+  // rule; REQUESTED_REPLY keeps its own switch and only carries validated
+  // requested sources.
+  it.each([
+    ['sends', { id: 'source-id' }, ScheduledMessageStatus.SENT, 1],
+    ['cancels for a turn it does not own', null, ScheduledMessageStatus.CANCELED, 0],
+  ] as const)(
+    '%s a requested acknowledgement while DAILY_COACH is disabled',
+    async (_name, source, status, sends) => {
+      const subject = createSubject({
+        dailyCoach: true,
+        ruleEnabled: false,
+        outreach: true,
+        outreachSource: WORKOUT_GENERATION_ACK_SOURCE,
+      });
+      Object.assign(subject.scheduledMessage.context, {
+        acknowledgedMessageId: 'source-id',
+      });
+      subject.transaction.message.findFirst.mockResolvedValue(source);
+      await expect(
+        subject.service.sendScheduledMessage(
+          'scheduled-id',
+          new Date('2026-06-10T13:00:00.000Z'),
+        ),
+      ).resolves.toEqual(expect.objectContaining({ status }));
+      expect(subject.evolutionGateway.sendText).toHaveBeenCalledTimes(sends);
+    },
+  );
+
+  it.each([
+    ['sends a validated command reply', 'WHATSAPP_COACH_COMMAND', true, false, ScheduledMessageStatus.SENT, 1],
+    ['cancels a reminder source', COACH_PROACTIVE_SOURCE, true, true, ScheduledMessageStatus.CANCELED, 0],
+    ['cancels when the operator disabled it', 'WHATSAPP_COACH_COMMAND', false, false, ScheduledMessageStatus.CANCELED, 0],
+  ] as const)(
+    'REQUESTED_REPLY %s',
+    async (_name, source, ruleEnabled, remindersEnabled, status, sends) => {
+      const subject = createSubject({
+        ruleCode: AUTOMATION_RULE_CODES.REQUESTED_REPLY,
+        ruleEnabled,
+        remindersEnabled,
+        outreach: true,
+        outreachSource: source,
+      });
+      Object.assign(subject.scheduledMessage.context, {
+        sourceMessageId: 'source-id',
+      });
+      subject.transaction.message.findFirst.mockResolvedValue({
+        id: 'source-id',
       });
       await expect(
         subject.service.sendScheduledMessage(

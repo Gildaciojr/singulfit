@@ -201,7 +201,11 @@ describe('CoachService', () => {
     expect(subject.proactiveRealizer.realize).toHaveBeenCalled();
   });
 
-  it.each(Object.values(AUTOMATION_RULE_CODES))(
+  it.each(
+    Object.values(AUTOMATION_RULE_CODES).filter(
+      (code) => code !== AUTOMATION_RULE_CODES.REQUESTED_REPLY,
+    ),
+  )(
     'generates non-empty personalized content for %s',
     async (ruleCode: AutomationRuleCode) => {
       const subject = createSubject();
@@ -215,6 +219,18 @@ describe('CoachService', () => {
       ).resolves.toEqual(expect.any(String));
     },
   );
+
+  // B4: a requested reply carries the turn's content; never generated.
+  it('never generates reminder content for REQUESTED_REPLY', async () => {
+    const subject = createSubject();
+    await expect(
+      subject.service.generateContent(
+        'user-id',
+        AUTOMATION_RULE_CODES.REQUESTED_REPLY,
+        new Date('2026-06-08T12:00:00.000Z'),
+      ),
+    ).rejects.toThrow('REQUESTED_REPLY_HAS_NO_GENERATED_CONTENT');
+  });
 
   it('uses current workout exercises in the daily reminder', async () => {
     const subject = createSubject();

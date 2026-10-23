@@ -10,6 +10,8 @@ export const AUTOMATION_RULE_CODES = {
   MONTHLY_REVIEW: 'MONTHLY_REVIEW',
   REENGAGEMENT: 'REENGAGEMENT',
   SUBSCRIPTION_LIFECYCLE: 'SUBSCRIPTION_LIFECYCLE',
+  /** Replies/notices requested by the customer's own turn (never a reminder). */
+  REQUESTED_REPLY: 'REQUESTED_REPLY',
 } as const;
 
 export type AutomationRuleCode =
@@ -62,5 +64,9 @@ export const INITIAL_AUTOMATION_RULES: ReadonlyArray<{
   {
     code: AUTOMATION_RULE_CODES.SUBSCRIPTION_LIFECYCLE,
     name: 'Ciclo da assinatura',
+  },
+  {
+    code: AUTOMATION_RULE_CODES.REQUESTED_REPLY,
+    name: 'Respostas solicitadas',
   },
 ];

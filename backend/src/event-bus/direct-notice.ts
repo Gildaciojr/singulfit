@@ -1,12 +1,14 @@
 import type { Prisma } from '@prisma/client';
 import { INTERNAL_EVENT } from './event-bus.constants';
+import { requestedDeliveryRule } from '../automation/requested-delivery-rule';
 
 /**
  * One customer-facing system notice through the regular scheduled-message
- * delivery (DAILY_COACH rule + AUTOMATION_TRIGGERED), idempotent by a context
- * key. The dispatcher recognizes these sources as requested, so a customer who
- * turned daily reminders off still receives them (subscription access stays
- * mandatory at dispatch). Returns false when the delivery rule is unavailable.
+ * delivery (requested delivery rule + AUTOMATION_TRIGGERED), idempotent by a
+ * context key. The dispatcher recognizes these sources as requested, so a
+ * customer who turned daily reminders off still receives them (subscription
+ * access stays mandatory at dispatch). B4: the rule is DAILY_COACH while
+ * enabled, otherwise REQUESTED_REPLY; returns false only when both are off.
  */
 export async function scheduleDirectNotice(
   transaction: Prisma.TransactionClient,
@@ -29,10 +31,8 @@ export async function scheduleDirectNotice(
     select: { id: true },
   });
   if (existing) return true;
-  const rule = await transaction.automationRule.findUnique({
-    where: { code: 'DAILY_COACH' },
-  });
-  if (!rule?.enabled) return false;
+  const rule = await requestedDeliveryRule(transaction);
+  if (!rule) return false;
   await transaction.userAutomationPreference.upsert({
     where: { userId: input.userId },
     update: {},

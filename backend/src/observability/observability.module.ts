@@ -18,6 +18,7 @@ import { EventService } from './event.service';
 import { HealthController } from './health.controller';
 import { HealthService } from './health.service';
 import { ObservabilityAdminController } from './observability-admin.controller';
+import { RequestTraceService } from './request-trace.service';
 import { ProductionModule } from '../production/production.module';
 
 @Global()
@@ -43,6 +44,7 @@ import { ProductionModule } from '../production/production.module';
     GrowthAnalyticsService,
     AnalyticsSnapshotService,
     AnalyticsQueryService,
+    RequestTraceService,
   ],
   exports: [
     AuditService,

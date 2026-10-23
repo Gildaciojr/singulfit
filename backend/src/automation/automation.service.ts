@@ -32,6 +32,7 @@ import {
   AUTOMATION_RULE_CODES,
   AutomationRuleCode,
 } from './automation.constants';
+import { REQUESTED_DELIVERY_RULE_CODES } from './requested-delivery-rule';
 import { CoachService } from './coach.service';
 import { UpdateAutomationPreferencesDto } from './dto/update-automation-preferences.dto';
 import { EventBusService } from '../event-bus/event-bus.service';
@@ -247,7 +248,10 @@ export class AutomationService {
 
     return {
       preferences,
-      rules: rules.map((rule) => ({
+      // REQUESTED_REPLY is an internal delivery channel, not a user option.
+      rules: rules
+        .filter((rule) => rule.code !== AUTOMATION_RULE_CODES.REQUESTED_REPLY)
+        .map((rule) => ({
         ...rule,
         enabledForUser:
           rule.enabled &&
@@ -281,6 +285,7 @@ export class AutomationService {
 
     if (
       !AUTOMATION_CODES.has(ruleCode) ||
+      ruleCode === AUTOMATION_RULE_CODES.REQUESTED_REPLY ||
       Number.isNaN(scheduledFor.getTime())
     ) {
       throw new BadRequestException('Regra ou horário de automação inválido');
@@ -727,11 +732,14 @@ export class AutomationService {
             )
           : true;
         const requestedResponse =
-          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          REQUESTED_DELIVERY_RULE_CODES.has(current.automationRule.code) &&
           current.context !== null &&
           typeof current.context === 'object' &&
           !Array.isArray(current.context) &&
-          current.context.source === 'WHATSAPP_COACH_COMMAND' &&
+          // B4: a reply to the customer's own message (command or a reply to a
+          // proactive message) is requested, never a reminder.
+          (current.context.source === 'WHATSAPP_COACH_COMMAND' ||
+            current.context.source === 'COACH_PROACTIVE_RESPONSE_V1') &&
           typeof current.context.sourceMessageId === 'string' &&
           !!current.conversationId &&
           !!(await transaction.message.findFirst({
@@ -746,7 +754,7 @@ export class AutomationService {
           }));
 
         const requestedAudioClarification =
-          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          REQUESTED_DELIVERY_RULE_CODES.has(current.automationRule.code) &&
           current.context !== null &&
           typeof current.context === 'object' &&
           !Array.isArray(current.context) &&
@@ -772,7 +780,7 @@ export class AutomationService {
           }));
 
         const requestedAudioUnavailableNotice =
-          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          REQUESTED_DELIVERY_RULE_CODES.has(current.automationRule.code) &&
           current.context !== null &&
           typeof current.context === 'object' &&
           !Array.isArray(current.context) &&
@@ -793,7 +801,7 @@ export class AutomationService {
         // B2 (22/10): system notices tied to a customer turn are requested
         // replies, not optional reminders; access is still checked below.
         const requestedTurnNotice =
-          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          REQUESTED_DELIVERY_RULE_CODES.has(current.automationRule.code) &&
           current.context !== null &&
           typeof current.context === 'object' &&
           !Array.isArray(current.context) &&
@@ -820,7 +828,7 @@ export class AutomationService {
               }))));
 
         const requestedUnsupportedMessageNotice =
-          current.automationRule.code === AUTOMATION_RULE_CODES.DAILY_COACH &&
+          REQUESTED_DELIVERY_RULE_CODES.has(current.automationRule.code) &&
           current.context !== null &&
           typeof current.context === 'object' &&
           !Array.isArray(current.context) &&
@@ -848,7 +856,18 @@ export class AutomationService {
 
         if (
           !current.user.isActive ||
-          !current.automationRule.enabled ||
+          // B4: disabling the proactive DAILY_COACH rule never silences a
+          // validated requested reply; REQUESTED_REPLY keeps its own switch.
+          (!current.automationRule.enabled &&
+            !(
+              current.automationRule.code ===
+                AUTOMATION_RULE_CODES.DAILY_COACH &&
+              (requestedResponse ||
+                requestedAudioClarification ||
+                requestedAudioUnavailableNotice ||
+                requestedUnsupportedMessageNotice ||
+                requestedTurnNotice)
+            )) ||
           !preferences ||
           !lifecycleNoticeIsCurrent ||
           (!subscriptionLifecycleNotice &&
@@ -1536,6 +1555,9 @@ export class AutomationService {
       progressReminderEnabled: boolean;
     },
   ): boolean {
+    // B4: REQUESTED_REPLY is not a reminder; only a validated requesting
+    // source may send through it (see the dispatcher), never a preference.
+    if (ruleCode === AUTOMATION_RULE_CODES.REQUESTED_REPLY) return false;
     if (!preferences.remindersEnabled) {
       return false;
     }

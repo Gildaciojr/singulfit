@@ -166,6 +166,10 @@ export class CoachService {
         ).content;
       case AUTOMATION_RULE_CODES.SUBSCRIPTION_LIFECYCLE:
         return `${name}, vamos manter seu acompanhamento em dia. Posso ajudar com a continuidade da sua assinatura.`;
+      case AUTOMATION_RULE_CODES.REQUESTED_REPLY:
+        // B4: a requested reply carries the content of the customer's turn;
+        // it is never generated as a scheduled reminder.
+        throw new Error('REQUESTED_REPLY_HAS_NO_GENERATED_CONTENT');
     }
   }
 
