@@ -104,6 +104,8 @@ export interface WorkoutMetricEvidence {
 }
 
 export interface WorkoutRecognizedContext {
+  /** Frozen on new owned requests; old durable inputs retain their experience semantics. */
+  readonly experienceScopePolicy?: 'MODALITY_V1';
   /** Backend-owned evidence, never accepted from generated candidates. */
   readonly metricEvidence?: readonly WorkoutMetricEvidence[];
   readonly factSources?: Readonly<Partial<Record<string, WorkoutFactSource>>>;

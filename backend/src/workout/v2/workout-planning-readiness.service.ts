@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { workoutEquipmentBaseline } from './workout-equipment-defaults';
+import { workoutExperienceNeedsModalityConfirmation } from './workout-experience-scope.policy';
 import { RUNNING_COMPLETE_DISTANCE_REQUIRED_FIELDS } from '../../context/planning-profile-requirements.contract';
 import type { CoachProfileSnapshot } from '../../context/coach-profile-snapshot.contract';
 import {
@@ -26,6 +27,16 @@ export class WorkoutPlanningReadinessService {
     previousPlanAvailable: boolean,
   ): WorkoutPlanningReadiness {
     const requiredFields = this.requiredFields(artifactType);
+    if (
+      modality === WORKOUT_MODALITY.CROSSFIT &&
+      workoutExperienceNeedsModalityConfirmation(
+        snapshot,
+        recognized,
+        modality,
+      ) &&
+      !requiredFields.includes('EXPERIENCE')
+    )
+      requiredFields.push('EXPERIENCE');
     const confirmationFields: readonly [
       WorkoutReadinessField,
       WorkoutPlanningValue<unknown> | undefined,
@@ -62,12 +73,15 @@ export class WorkoutPlanningReadinessService {
     const missingFields: WorkoutReadinessField[] = [];
     const confirmationRequiredFields: WorkoutReadinessField[] = [];
     for (const field of requiredFields) {
-      const state = this.fieldState(
-        snapshot,
-        recognized,
-        field,
-        previousPlanAvailable,
-      );
+      const state =
+        field === 'EXPERIENCE' &&
+        workoutExperienceNeedsModalityConfirmation(
+          snapshot,
+          recognized,
+          modality,
+        )
+          ? 'MISSING'
+          : this.fieldState(snapshot, recognized, field, previousPlanAvailable);
       if (state === 'AVAILABLE') availableFields.push(field);
       if (state === 'MISSING') missingFields.push(field);
       if (state === 'CONFIRMATION') confirmationRequiredFields.push(field);
@@ -104,12 +118,13 @@ export class WorkoutPlanningReadinessService {
     }
     if (
       modality === WORKOUT_MODALITY.CROSSFIT &&
-      this.fieldState(
-        snapshot,
-        recognized,
-        'EXPERIENCE',
-        previousPlanAvailable,
-      ) !== 'AVAILABLE'
+      (missingFields.includes('EXPERIENCE') ||
+        this.fieldState(
+          snapshot,
+          recognized,
+          'EXPERIENCE',
+          previousPlanAvailable,
+        ) !== 'AVAILABLE')
     ) {
       safetyFlags.push('TECHNICAL_MODALITY_WITHOUT_READINESS');
     }

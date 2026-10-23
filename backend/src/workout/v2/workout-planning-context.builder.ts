@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { workoutEquipmentBaseline } from './workout-equipment-defaults';
+import { workoutExperienceNeedsModalityConfirmation } from './workout-experience-scope.policy';
 import { FitnessGoal } from '@prisma/client';
 import type {
   CoachProfileDatum,
@@ -65,9 +66,14 @@ export class WorkoutPlanningContextBuilder {
         secondaryObjectives: this.orderedArrayValue(
           recognized.secondaryObjectives,
         ),
-        experience:
-          recognized.experience ??
-          this.experience(input.snapshot.training.experienceLevel),
+        experience: workoutExperienceNeedsModalityConfirmation(
+          input.snapshot,
+          recognized,
+          input.modality,
+        )
+          ? Object.freeze({ status: 'NOT_SET' as const })
+          : (recognized.experience ??
+            this.experience(input.snapshot.training.experienceLevel)),
         weeklyFrequency:
           recognized.weeklyFrequency ??
           this.snapshotValue(input.snapshot.training.weeklyFrequency),

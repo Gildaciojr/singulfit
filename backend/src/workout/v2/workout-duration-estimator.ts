@@ -14,7 +14,17 @@ export interface WorkoutDurationEstimate {
 export function mandatoryWorkoutMinutes(activity: WorkoutActivityV2): number {
   if (activity.kind === 'ENDURANCE') return activity.durationMinutes;
   if (activity.kind === 'TIMED') return activity.durationSeconds / 60;
-  if (activity.kind === 'MOBILITY') return (activity.durationSeconds ?? 0) / 60;
+  if (activity.kind === 'MOBILITY') {
+    if (activity.durationSeconds !== null) return activity.durationSeconds / 60;
+    const repetitions = activity.repetitions
+      ? repetitionRange(activity.repetitions)
+      : null;
+    // Holds and an explicit repetition count already give a lower bound;
+    // no cadence needs to be invented for this calculation.
+    return activity.holdSeconds !== null && repetitions
+      ? (activity.holdSeconds * repetitions[0]) / 60
+      : 0;
+  }
   const execution = activity.prescription?.execution;
   const explicitWork =
     execution?.kind === 'SECONDS' && execution.minimum !== null
@@ -105,14 +115,16 @@ export function estimateWorkoutActivity(
     );
   }
   const repetitions = repetitionRange(activity.repetitions);
+  const sides = execution?.perSide ? 2 : 1;
   // Deliberately broad execution bounds; unilateral/open prescriptions are uncertain.
   return repetitions
     ? range(
-        rest + (activity.sets * repetitions[0] * 2) / 60,
-        rest + (activity.sets * repetitions[1] * 6) / 60,
-        /unilateral|por lado|cada lado/iu.test(
-          `${activity.name} ${activity.instruction}`,
-        )
+        rest + (activity.sets * repetitions[0] * 2 * sides) / 60,
+        rest + (activity.sets * repetitions[1] * 6 * sides) / 60,
+        execution?.perSide ||
+          /unilateral|por lado|cada lado/iu.test(
+            `${activity.name} ${activity.instruction}`,
+          )
           ? 'LOW'
           : 'HIGH',
       )

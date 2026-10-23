@@ -807,6 +807,54 @@ describe('V15 weekly slots engine admission, bounded repair and historical routi
   });
 });
 
+describe('A3 preserves authored circuit dose for new operations', () => {
+  it('asks the model to correct multiple sets per round instead of deleting them', async () => {
+    const f = weeklyProgramFixture('CROSSFIT');
+    const bad = {
+      ...f.program,
+      slots: Object.fromEntries(
+        Object.entries(f.program.slots).map(([key, slot]) => [
+          key,
+          {
+            ...slot,
+            main: {
+              ...slot.main,
+              activities: slot.main.activities.map((activity) =>
+                activity.kind === 'RESISTANCE'
+                  ? { ...activity, sets: 3 }
+                  : activity,
+              ),
+            },
+          },
+        ]),
+      ),
+    };
+    const s = await subject(
+      [JSON.stringify(bad), JSON.stringify(f.program)],
+      'CROSSFIT',
+    );
+    const result = await s.engine.generateCandidate(s.input);
+    expect(result.output.validation.status).not.toBe('INVALID');
+    expect(s.repairs).toHaveLength(1);
+    expect(JSON.parse(s.repairs[0]).repair.validationIssues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: 'CIRCUIT_DOSE_IS_PER_ROUND',
+          details: { observed: 3, maximum: 1, unit: 'SETS' },
+        }),
+      ]),
+    );
+    const durable = JSON.parse(
+      s.runTextJob.mock.calls[0][1].executionContext ?? '{}',
+    );
+    expect(durable.circuitDosePolicy).toBe('PRESERVE_AUTHORED_V1');
+    expect(result.storedResult.executionAudit).toMatchObject({
+      repairAttempted: true,
+      providerCalls: 2,
+    });
+  });
+});
+
 describe('A1 incident recovery through the real planning engine, offline', () => {
   function candidates() {
     const f = weeklyProgramFixture('HOME');

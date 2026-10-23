@@ -26,16 +26,27 @@ export function applyWorkoutTargetedMutation(
     .filter((activity) => activity.activityKey === replacementKey);
   if (
     originals.length !== 1 ||
+    link.length > 1 ||
     proposed.length !== 1 ||
     proposed[0].movementPattern !== originals[0].movementPattern ||
     proposed[0].kind !== originals[0].kind ||
-    proposed[0].name === originals[0].name
+    proposed[0].name.trim().toLocaleLowerCase('pt-BR') ===
+      originals[0].name.trim().toLocaleLowerCase('pt-BR') ||
+    (originals[0].kind === 'ENDURANCE' &&
+      proposed[0].kind === 'ENDURANCE' &&
+      proposed[0].mode !== originals[0].mode)
   )
     throw new BadGatewayException(
       'Workout substitution does not preserve the target function',
     );
   const replacement = Object.freeze({
     ...preserveDose(originals[0], proposed[0]),
+    // V12+ owns dose, effort and metrics in the typed prescription too.
+    // Retaining only legacy repetitions/intensity leaves a contradictory
+    // execution or an unrequested effort change in an otherwise scoped edit.
+    ...(originals[0].prescription !== undefined
+      ? { prescription: originals[0].prescription }
+      : {}),
     activityKey,
   });
   return Object.freeze({

@@ -77,13 +77,9 @@ function clock(block: WeeklyProgramBlock): WorkoutClockV14 {
     return { ...c, capSeconds: block.budgetSeconds };
   return c;
 }
-/** In a repeated clock the dose is per round (sets x rounds = total), yet the
- * model keeps sending sets 3 inside ROUNDS even after the bounded repair
- * (CIRCUIT_DOSE_IS_PER_ROUND, then budget/allocation overflow from the phantom
- * inter-set pauses). One set per round keeps the authored per-round dose,
- * rounds, cycles and clock. It can only REMOVE volume and pauses, and runs
- * before every volume, budget, equipment and safety rule. INTERVAL and
- * SEQUENTIAL are untouched; the V14 compiler still rejects typed callers. */
+/** Historical normalization retained only for unmarked operations. New V15
+ * operations preserve authored sets and report ambiguous per-round doses for
+ * bounded model repair, rather than silently reducing their volume. */
 const PER_ROUND_CLOCKS: ReadonlySet<string> = new Set([
   'ROUNDS',
   'FOR_TIME',
@@ -208,6 +204,11 @@ function withoutModelRules(blueprint: WorkoutWeeklyBlueprint): unknown {
   void omitted;
   return { ...blueprint, facts };
 }
+export interface WorkoutWeeklyCompilationOptions {
+  /** Frozen on new operations. Unmarked historical replays retain their dose policy. */
+  readonly circuitDosePolicy?: 'PRESERVE_AUTHORED_V1';
+}
+
 export function compileWorkoutWeeklyProgram(
   text: string,
   context: WorkoutPlanningContext,
@@ -217,6 +218,7 @@ export function compileWorkoutWeeklyProgram(
     strategy,
   ),
   requestText = blueprint.requestText,
+  options: WorkoutWeeklyCompilationOptions = {},
 ): GeneratedWorkoutPlanV2Candidate {
   // Never trust a model-supplied or caller-stale blueprint.
   if (
@@ -244,8 +246,37 @@ export function compileWorkoutWeeklyProgram(
     throw new WorkoutDraftCompilationError([
       issue(admission.split(':')[0], admission.split(':')[1], 'STRUCTURAL'),
     ]);
-  const program = normalizeCircuitSetsPerRound(value as WorkoutWeeklyProgram);
+  const admitted = value as WorkoutWeeklyProgram;
   const errors: WorkoutPlanValidationIssue[] = [];
+  if (options.circuitDosePolicy === 'PRESERVE_AUTHORED_V1') {
+    // Each repeated-clock activity denotes one movement dose per round/minute.
+    // Multiple sets are an ambiguous proposal, not permission for the backend
+    // to delete authored work. Ask for one complete replacement proposal.
+    const ambiguous = Object.entries(admitted.slots).flatMap(([key, slot]) =>
+      (['warmup', 'main', 'cooldown'] as const).flatMap((phase) => {
+        const block = slot[phase];
+        if (!block || !PER_ROUND_CLOCKS.has(block.clock.format)) return [];
+        return block.activities.flatMap((activity, index) =>
+          activity.kind === 'RESISTANCE' && activity.sets > 1
+            ? [
+                issue(
+                  `slots.${key}.${phase}.activities[${index}].sets`,
+                  'CIRCUIT_DOSE_IS_PER_ROUND',
+                  'STRUCTURAL',
+                  'INVALID_PARAMETER',
+                  { observed: activity.sets, maximum: 1, unit: 'SETS' },
+                ),
+              ]
+            : [],
+        );
+      }),
+    );
+    errors.push(...ambiguous);
+  }
+  const program =
+    options.circuitDosePolicy === 'PRESERVE_AUTHORED_V1'
+      ? admitted
+      : normalizeCircuitSetsPerRound(admitted);
   const beginner =
     strategy.experience.status !== 'NOT_SET' &&
     strategy.experience.value === 'BEGINNER';
@@ -512,15 +543,17 @@ export function compileWorkoutWeeklyProgram(
       15,
     );
   if (errors.length) {
-    // One bounded repair must see every correctable issue at once. Downstream
-    // issues are merged only when repair-eligible; unsafe ones never widen it.
+    // New authored-dose operations retain downstream safety findings alongside
+    // representation errors; an ambiguity cannot hide an unsafe prescription.
+    // Historical operations retain their original aggregation behavior.
     try {
       compileDraft();
     } catch (error: unknown) {
       if (error instanceof WorkoutDraftCompilationError)
         for (const downstream of error.validation.issues)
           if (
-            weeklyProgramRepairAllowed([downstream]) &&
+            (options.circuitDosePolicy === 'PRESERVE_AUTHORED_V1' ||
+              weeklyProgramRepairAllowed([downstream])) &&
             !errors.some((e) => isDeepStrictEqual(e, downstream))
           )
             errors.push(downstream);

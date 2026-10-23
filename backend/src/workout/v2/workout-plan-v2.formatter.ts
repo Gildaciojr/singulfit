@@ -314,8 +314,10 @@ export class WorkoutPlanV2Formatter {
       (sum, activity) => sum + activitySeconds(activity),
       0,
     );
-    const meta = structured
-      ? this.workMeta(structured)
+    const meta = work
+      ? structured
+        ? this.workMeta(structured)
+        : clock(work.durationSeconds)
       : total
         ? clock(total)
         : '';
@@ -334,9 +336,22 @@ export class WorkoutPlanV2Formatter {
           ? projected.verifiedName
           : projected.displayName;
       const dose = this.compactDose(activity, projected.repetitions);
+      const prescription = activity.prescription;
+      const effort = this.compactEffort(activity);
+      const details = [
+        ...(activity.kind === 'STRENGTH' && activity.restSeconds > 0
+          ? [`descanso ${clock(activity.restSeconds)}`]
+          : []),
+        ...(effort ? [effort] : []),
+      ];
+      const metrics = [
+        ...(prescription?.load ? [prescription.load] : []),
+        ...(prescription?.enduranceMetrics ?? []),
+      ];
       const cue = projected.instruction.trim();
       return [
-        `• ${label}${dose ? ` — ${dose}` : ''}`,
+        `• ${label}${dose ? ` — ${dose}` : ''}${details.length ? ` · ${details.join(' · ')}` : ''}`,
+        ...metrics.map((metric) => `  ${this.metricLine(metric)}`),
         ...(cue ? [`  _${this.coachingCue(cue).replace(/_/gu, ' ')}_`] : []),
         ...(projected.alerts.length
           ? [`  ⚠️ ${projected.alerts.join('; ')}`]
@@ -467,10 +482,41 @@ export class WorkoutPlanV2Formatter {
       return publicRepetitions
         ? `${activity.sets > 1 ? `${activity.sets} × ` : ''}${this.repetitions(publicRepetitions)}`
         : '';
-    if (activity.kind === 'MOBILITY' && !activitySeconds(activity))
-      return publicRepetitions ? this.repetitions(publicRepetitions) : '';
+    if (activity.kind === 'MOBILITY')
+      return [
+        ...(activity.durationSeconds !== null
+          ? [clock(activity.durationSeconds)]
+          : []),
+        ...(activity.holdSeconds !== null
+          ? [`segure ${clock(activity.holdSeconds)} por posição`]
+          : []),
+        ...(publicRepetitions ? [this.repetitions(publicRepetitions)] : []),
+      ].join(' · ');
+    if (activity.kind === 'TIMED' && activity.rounds > 1)
+      return activity.workSeconds !== null
+        ? `${activity.rounds} × ${clock(activity.workSeconds)}${activity.recoverySeconds !== null ? ` (pausa ${clock(activity.recoverySeconds)})` : ' (confirme a recuperação antes de executar)'}`
+        : `${activity.rounds} voltas · ${clock(activity.durationSeconds)} no total (confirme trabalho e recuperação antes de executar)`;
+    if (activity.kind === 'ENDURANCE')
+      return [
+        clock(activity.durationMinutes * 60),
+        ...(activity.distanceKm !== null ? [`${activity.distanceKm} km`] : []),
+      ].join(' · ');
     const seconds = activitySeconds(activity);
     return seconds ? clock(seconds) : '';
+  }
+
+  private compactEffort(activity: WorkoutActivityV2): string | null {
+    const effort = activity.prescription?.effort;
+    if (!effort) return null;
+    if (effort.kind === 'RPE' && effort.value !== null)
+      return `esforço ${effort.value}/10`;
+    if (effort.kind === 'RIR' && effort.value !== null)
+      return `pare com ~${effort.value} de sobra`;
+    if (effort.kind === 'TECHNICAL_FAILURE')
+      return 'até a falha técnica, sem perder a postura';
+    if (effort.kind === 'MAXIMUM_TECHNICAL_REPS')
+      return 'máximo de repetições mantendo a técnica';
+    return null;
   }
 
   /** One plain-language effort cue per session instead of RPE jargon. */

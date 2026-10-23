@@ -120,6 +120,13 @@ export class WorkoutPlanningEngineV2Service {
   ) {}
 
   prepare(input: GenerateWorkoutPlanV2Input): PreparedWorkoutPlanningV2 {
+    // The scoped policy is part of current V15 admission. Legacy V9-V12
+    // operations keep their established preflight and immutable identities.
+    const recognizedContext =
+      input.recognizedContext.experienceScopePolicy &&
+      this.promptActivation.isV15Authorized?.(input.userId) !== true
+        ? { ...input.recognizedContext, experienceScopePolicy: undefined }
+        : input.recognizedContext;
     const modality =
       input.recognizedContext.modality?.status === 'NOT_SET'
         ? undefined
@@ -141,7 +148,7 @@ export class WorkoutPlanningEngineV2Service {
       input.snapshot,
       resolution.artifactType,
       resolution.modality,
-      input.recognizedContext,
+      recognizedContext,
       input.previousPlan !== undefined,
     );
     const context = this.frozenCopy(
@@ -149,7 +156,7 @@ export class WorkoutPlanningEngineV2Service {
         snapshot: input.snapshot,
         artifactType: resolution.artifactType,
         modality: resolution.modality,
-        recognizedContext: input.recognizedContext,
+        recognizedContext,
         referenceDate: input.referenceDate,
         progressEvidence: input.progressEvidence,
         previousPlan: input.previousPlan,
@@ -467,6 +474,9 @@ export class WorkoutPlanningEngineV2Service {
       !v10 &&
       !legacy &&
       definition.version >= 15;
+    let circuitDosePolicy: 'PRESERVE_AUTHORED_V1' | undefined = probe.newV15
+      ? 'PRESERVE_AUTHORED_V1'
+      : undefined;
     // Never activate V15 while replaying historical operations. New jobs use
     // the active prompt belonging to their selected, version-specific name.
     if (!v15 && !v14 && !v13 && !v12 && !v11 && !v10 && !legacy)
@@ -593,6 +603,7 @@ export class WorkoutPlanningEngineV2Service {
         recognizedContext: GenerateWorkoutPlanV2Input['recognizedContext'];
         previousPlan: WorkoutPlanV2 | null;
         fallbackOrigin?: WorkoutV15FallbackOrigin;
+        circuitDosePolicy?: 'PRESERVE_AUTHORED_V1';
       };
       if (
         !frozen.prepared?.context ||
@@ -610,6 +621,10 @@ export class WorkoutPlanningEngineV2Service {
       };
       canonical = durable.requestInput;
       payload = JSON.parse(canonical) as typeof payload;
+      circuitDosePolicy =
+        frozen.circuitDosePolicy === 'PRESERVE_AUTHORED_V1'
+          ? frozen.circuitDosePolicy
+          : undefined;
       if (
         definition.version >= 15 &&
         isWorkoutV15FallbackOrigin(frozen.fallbackOrigin, {
@@ -723,6 +738,7 @@ export class WorkoutPlanningEngineV2Service {
           prepared.strategy,
           payload.weeklyBlueprint,
           payload.currentRequest.text,
+          { circuitDosePolicy },
         );
       return compileWorkoutDraftV14(
         parseWorkoutDraftV14(text),
@@ -740,6 +756,7 @@ export class WorkoutPlanningEngineV2Service {
           recognizedContext: effectiveInput.recognizedContext,
           previousPlan: effectiveInput.previousPlan ?? null,
           applicationInput: continuation?.applicationInput,
+          ...(circuitDosePolicy ? { circuitDosePolicy } : {}),
           ...(definition.version >= 15 &&
           probe.newV15 &&
           input.currentRequest?.requestId &&

@@ -149,10 +149,9 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
     await expect(s.engine.generateCandidate(s.input)).rejects.toThrow();
     expect(s.repairs).toHaveLength(1);
     expect(s.repairs[0]).toContain('sets count per round');
-    // Sets inside ROUNDS are normalized to one per round before the volume
-    // cap, so the phantom sets x rounds excess no longer reaches the repair.
-    expect(s.repairs[0]).not.toContain('CONTEXTUAL_STRENGTH_VOLUME_EXCESSIVE');
-    expect(s.repairs[0]).not.toContain('CIRCUIT_DOSE_IS_PER_ROUND');
+    // New operations preserve the authored dose; the model must correct
+    // ambiguous per-round sets instead of the backend deleting repetitions.
+    expect(s.repairs[0]).toContain('CIRCUIT_DOSE_IS_PER_ROUND');
     // Downstream correctable issues reach the same single repair.
     expect(s.repairs[0]).toContain('UNCONFIRMED_HOME_SUPPORT');
     expect(s.repairs[0]).toContain('TEXT_DOSE_LATERALITY_CONTRADICTION');
@@ -193,10 +192,7 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
     expect(result.output.sessions).toHaveLength(3);
   });
 
-  // Battery 21/10 rerun: crossfit/home repairs saw CIRCUIT_DOSE_IS_PER_ROUND
-  // and still kept sets > 1 inside ROUNDS. It is now normalized up front:
-  // no provider repair is spent and one set per round is delivered.
-  it('normalizes sets inside ROUNDS without spending the repair', async () => {
+  it('corrects sets inside ROUNDS through an explicit model repair', async () => {
     const full = JSON.parse(reducedProgram(original, 3)) as Program;
     const slot = Object.values(full.slots).find(
       (s) => s.main.clock.format === 'ROUNDS',
@@ -211,7 +207,8 @@ describe('P0 Saray 19/10 replay: V15 circuit volume is repaired, never silently 
       reducedProgram(original, 3),
     ]);
     const result = await s.engine.generateCandidate(s.input);
-    expect(s.repairs).toHaveLength(0);
+    expect(s.repairs).toHaveLength(1);
+    expect(s.repairs[0]).toContain('CIRCUIT_DOSE_IS_PER_ROUND');
     const circuitSets = result.output.sessions.flatMap((session) =>
       session.blocks
         .filter((b) => b.work?.format === 'ROUNDS')

@@ -107,7 +107,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
               structured.value === 'WALKING' && permission === 'ALLOW',
           }
         : undefined);
-    const recognizedContext = this.recognizedContext(
+    const currentRecognizedContext = this.recognizedContext(
       source.recognizedContext,
       snapshot,
       source.declaredContext?.modalityResolution
@@ -124,6 +124,12 @@ export class GenerateWorkoutPlanV2InputBuilder {
             ),
           },
     );
+    const recognizedContext = source.requestId
+      ? Object.freeze({
+          ...currentRecognizedContext,
+          experienceScopePolicy: 'MODALITY_V1' as const,
+        })
+      : currentRecognizedContext;
     const legacyDeclared = {
       ...source.declaredContext,
       ...(await this.resolveDeclaredContext(

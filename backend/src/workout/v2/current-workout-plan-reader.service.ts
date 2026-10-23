@@ -95,7 +95,8 @@ export class CurrentWorkoutPlanReaderService {
     const civil = new Date(
       Date.UTC(local.year, local.month - 1, local.day, 12),
     );
-    const next = /\bproximo treino\b/u.test(this.normalize(message));
+    const normalized = this.normalize(message);
+    const next = this.nextWorkoutRequest(normalized);
     if (next && afterLocalDate) {
       const previous = new Date(`${afterLocalDate}T12:00:00Z`);
       if (
@@ -123,16 +124,26 @@ export class CurrentWorkoutPlanReaderService {
       }
     } else {
       const weekday = this.temporalWeekday(
-        this.normalize(message),
+        normalized,
         referenceDate,
         result.plan.timezone,
       );
-      if (weekday) {
+      if (
+        weekday &&
+        ['SESSION', 'REST_DAY'].includes(
+          this.byWeekday(result.plan, weekday).kind,
+        )
+      ) {
         resolved = new Date(civil);
-        resolved.setUTCDate(
-          civil.getUTCDate() +
-            ((WEEKDAYS.indexOf(weekday) - civil.getUTCDay() + 7) % 7),
-        );
+        const relative = this.relativeDayOffset(normalized);
+        // "Ontem" is yesterday's civil date, not the next occurrence of its
+        // weekday. An explicit weekday keeps the existing selection precedence.
+        const offset =
+          relative !== null &&
+          WEEKDAYS[(civil.getUTCDay() + relative + 7) % 7] === weekday
+            ? relative
+            : (WEEKDAYS.indexOf(weekday) - civil.getUTCDay() + 7) % 7;
+        resolved.setUTCDate(civil.getUTCDate() + offset);
       }
     }
     const content =
@@ -186,7 +197,7 @@ export class CurrentWorkoutPlanReaderService {
     if (result.status === 'INVALID_V2_PLAN') {
       return 'Não consegui consultar seu plano de treino com segurança agora. Não vou usar um plano antigo ou escolher uma sessão por aproximação.';
     }
-    if (/\bproximo treino\b|\btreino depois\b/u.test(this.normalize(message))) {
+    if (this.nextWorkoutRequest(this.normalize(message))) {
       if (result.status !== 'AVAILABLE')
         return 'Seu plano atual não possui um calendário confirmado para determinar o próximo treino.';
       const today = this.temporalWeekday(
@@ -667,7 +678,8 @@ export class CurrentWorkoutPlanReaderService {
     ];
     const selected = explicit.find((entry) => entry[1].test(message));
     if (selected) return selected[0];
-    if (!/\bhoje\b|\bamanha\b/u.test(message)) return null;
+    const offset = this.relativeDayOffset(message);
+    if (offset === null) return null;
     const weekday = new Intl.DateTimeFormat('en-US', {
       timeZone: timezone,
       weekday: 'long',
@@ -675,9 +687,18 @@ export class CurrentWorkoutPlanReaderService {
       .format(referenceDate)
       .toUpperCase() as WorkoutWeekday;
     if (!WEEKDAYS.includes(weekday)) return null;
-    return /\bamanha\b/u.test(message)
-      ? WEEKDAYS[(WEEKDAYS.indexOf(weekday) + 1) % WEEKDAYS.length]
-      : weekday;
+    return WEEKDAYS[(WEEKDAYS.indexOf(weekday) + offset + 7) % WEEKDAYS.length];
+  }
+
+  private nextWorkoutRequest(message: string): boolean {
+    return /\bproximo treino\b|\btreino depois\b/u.test(message);
+  }
+
+  private relativeDayOffset(message: string): -1 | 0 | 1 | null {
+    if (/\bontem\b/u.test(message)) return -1;
+    if (/\bamanha\b/u.test(message)) return 1;
+    if (/\bhoje\b/u.test(message)) return 0;
+    return null;
   }
 
   private ordinal(message: string): number | null {
