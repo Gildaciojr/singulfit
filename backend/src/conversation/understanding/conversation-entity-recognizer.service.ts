@@ -180,7 +180,12 @@ export class ConversationEntityRecognizerService {
         }),
       );
     }
-    if (/\b(exercicio|exercicios|movimento)\b/u.test(text)) {
+    // B3: a named exercise is a workout plan component ("pode trocar o leg press?").
+    if (
+      /\b(exercicio|exercicios|movimento|agachamento|leg press|supino|remada|puxada|rosca|stiff|levantamento terra|elevacao lateral|desenvolvimento|flexao|prancha|burpee|afundo|cadeira extensora|mesa flexora|panturrilha|abdominal|triceps|biceps)\b/u.test(
+        text,
+      )
+    ) {
       entities.push(
         Object.freeze({
           kind: 'PLAN_COMPONENT',

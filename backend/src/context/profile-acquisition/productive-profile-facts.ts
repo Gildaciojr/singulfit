@@ -1,16 +1,18 @@
-import { declaredWorkoutProfileFacts } from '../../workout/v2/workout-declared-profile-facts';
+import { interpretRequestFacts } from './request-fact-interpretation';
 import type { ProfileAcquisitionConversationContext } from '../coach-adaptive-profile-collector.contract';
 import {
   workoutEquipmentBaseline,
   isWorkoutEquipmentBaseline,
 } from '../../workout/v2/workout-equipment-defaults';
 
-/** Project the shared parser's explicit facts; never persist its equipment baseline. */
+/** Project the shared parser's explicit facts; never persist its equipment baseline.
+ * B3: only clauses affirmed by the customer about themselves are read; a
+ * third party's, a denied or a corrected value never becomes the profile fact. */
 export function productiveWorkoutProfileFacts(
   message: string,
   context: ProfileAcquisitionConversationContext = {},
 ): ProfileAcquisitionConversationContext {
-  const declared = declaredWorkoutProfileFacts(message);
+  const declared = interpretRequestFacts(message).facts;
   const environment = declared.environmentMentioned
     ? declared.environment
       ? { value: declared.environment, evidence: 'EXPLICIT' as const }

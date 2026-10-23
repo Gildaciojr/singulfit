@@ -25,8 +25,9 @@ export function explicitPlanningIntent(text: string) {
     ...normalizer.normalize(affirmativePlanningText(text)),
     question: normalizer.normalize(text).question,
   };
-  const operation = operations.resolve(input, message);
-  const domain = domains.resolve(input, message, entities.recognize(message), {
+  const recognized = entities.recognize(message);
+  const operation = operations.resolve(input, message, recognized);
+  const domain = domains.resolve(input, message, recognized, {
     references: [],
     usedRecentHistory: false,
     usedContinuity: false,

@@ -22,6 +22,7 @@ import {
   RecognizedProfileValue,
 } from './profile-acquisition.contract';
 import { CoachProfileFieldRegistryService } from './coach-profile-field-registry.service';
+import { quantityAnswer } from './answer-quantity';
 import {
   isExplicitFoodAbsence,
   isSemanticFoodTerm,
@@ -71,6 +72,21 @@ export class ProfileAnswerRecognizerService {
       )
     )
       return this.result(specification, 'UNRELATED', 'NOT_APPLICABLE');
+    // B3: doubt ("talvez", "não sei") asks again; a hedge on a concrete value
+    // ("acho que 4x") keeps the value and asks the customer to confirm it.
+    // A hedged yes/no ("acho que sim") is still doubt, never a confirmation.
+    const hedged =
+      !this.doubtful(normalized) &&
+      definition.valueType !== CoachProfileValueType.BOOLEAN &&
+      /^(?:(?:eu )?acho que|provavelmente)\s+\S/u.test(normalized) &&
+      !/^(?:(?:eu )?acho que|provavelmente)\s+(?:sim|nao|isso|pode ser|tanto faz)\b/u.test(
+        normalized,
+      );
+    if (hedged)
+      return this.hedgedAnswer(
+        specification,
+        answer.replace(/^\s*(?:(?:eu )?acho que|provavelmente)\s+/iu, ''),
+      );
     if (this.ambiguous(normalized))
       return this.result(specification, 'UNKNOWN', 'AMBIGUOUS_ANSWER');
     if (
@@ -230,6 +246,23 @@ export class ProfileAnswerRecognizerService {
     );
   }
 
+  private doubtful(text: string): boolean {
+    return /\b(?:talvez|nao sei|nao tenho certeza|pode ser)\b/u.test(text);
+  }
+
+  private hedgedAnswer(
+    specification: Pick<
+      ProfileQuestionSpecification,
+      'field' | 'confirmationPolicy' | 'reasonCode'
+    >,
+    rest: string,
+  ): RecognizedProfileAnswer {
+    const answer = this.recognize(specification, rest);
+    return answer.disposition === 'RECOGNIZED'
+      ? Object.freeze({ ...answer, confirmationRequired: true })
+      : this.result(specification, 'UNKNOWN', 'AMBIGUOUS_ANSWER');
+  }
+
   private ambiguous(text: string): boolean {
     return /\b(?:talvez|acho|nao sei|nao tenho certeza|provavelmente|pode ser)\b/u.test(
       text,
@@ -377,14 +410,16 @@ export class ProfileAnswerRecognizerService {
       case CoachProfileAcquisitionField.PHYSICAL_LIMITATIONS:
         return this.sensitiveList(field, original);
       case CoachProfileAcquisitionField.WEEKLY_FREQUENCY:
-        return this.integer(
-          normalized,
-          '(?:vez(?:es)?|dias?)(?: (?:por|na|pela) semana)?',
+        return (
+          this.integer(
+            normalized,
+            '(?:vez(?:es)?|dias?)(?: (?:por|na|pela) semana)?',
+          ) ?? quantityAnswer(normalized, 'PER_WEEK')
         );
       case CoachProfileAcquisitionField.DESIRED_MEAL_COUNT:
         return this.integer(normalized, 'refeicoes?(?: (?:por|ao) dia)?');
       case CoachProfileAcquisitionField.SESSION_DURATION_MINUTES:
-        return this.duration(normalized);
+        return this.duration(normalized) ?? quantityAnswer(normalized, 'MINUTES');
       case CoachProfileAcquisitionField.TRAINING_ENVIRONMENT:
         return this.trainingEnvironments(normalized)[0];
       case CoachProfileAcquisitionField.AVAILABLE_EQUIPMENT:
@@ -611,14 +646,17 @@ export class ProfileAnswerRecognizerService {
     for (const clause of clauses.map((part) => part.trim())) {
       if (/\b(?:nao|nunca|sem|se)\b/u.test(clause)) continue;
       if (
-        !/^(?:(?:eu )?(?:treino|corro|faco|vou treinar)\b|minha academia\b|(?:em |na |no |ao )?(?:academia|casa|home|box|crossfit|pista|trilha|estrada|rua|ar livre|parque|indoor|fechado)\b)/u.test(
+        !/^(?:(?:eu )?(?:treino|corro|faco|vou treinar)\b|minha academia\b|(?:em |na |no |ao |num |numa |dentro de (?:um |uma )?)?(?:academia|casa|home|box|crossfit|pista|trilha|estrada|rua|ar livre|parque|indoor|fechado)\b)/u.test(
           clause,
         )
       )
         continue;
       const mentions: readonly (readonly [string, RegExp])[] = [
         ['CROSSFIT_BOX', /\b(?:box|crossfit)\b/u],
-        ['LIMITED_GYM', /\bacademia (?:e )?(?:pequena|limitada)\b/u],
+        [
+          'LIMITED_GYM',
+          /\bacademia (?:e )?(?:pequena|limitada)\b|\bacademia (?:do|de|da) (?:predio|condominio|hotel|empresa|trabalho)\b/u,
+        ],
         ['FULL_GYM', /\bacademia\b/u],
         ['HOME', /\b(?:casa|home)\b/u],
         ['TRACK', /\bpista\b/u],
@@ -631,8 +669,13 @@ export class ProfileAnswerRecognizerService {
         if (!pattern.test(clause)) continue;
         if (
           environment === 'FULL_GYM' &&
-          /\bacademia (?:e )?(?:pequena|limitada)\b/u.test(clause)
+          /\bacademia (?:e )?(?:pequena|limitada)\b|\bacademia (?:do|de|da) (?:predio|condominio|hotel|empresa|trabalho)\b/u.test(
+            clause,
+          )
         )
+          continue;
+        // "box de crossfit" is one place, not two environments.
+        if (environment === 'FULL_GYM' && /\b(?:box|crossfit)\b/u.test(clause))
           continue;
         environments.add(environment);
       }
@@ -748,7 +791,11 @@ export class ProfileAnswerRecognizerService {
     ] as const;
     const mentioned = (clause: string): readonly string[] => {
       const days = new Set<string>();
-      if (/\b(?:todos os dias|todo dia|qualquer dia)\b/u.test(clause))
+      if (
+        /\b(?:todos os dias|todo dia|qualquer dia)\b|^(?:(?:eu )?(?:posso|consigo|treino)\s+)?todos$/u.test(
+          clause,
+        )
+      )
         order.forEach((day) => days.add(day));
       if (/\b(?:fim|fins|final|finais) de semana\b/u.test(clause)) {
         days.add('SATURDAY');
@@ -768,6 +815,12 @@ export class ProfileAnswerRecognizerService {
       names.forEach((name, index) => {
         if (new RegExp(`\\b${name}`, 'u').test(clause)) days.add(order[index]);
       });
+      // Abbreviations ("seg, qua e sex") count only in a list of days, so a
+      // verb such as "ter" is never read as Tuesday.
+      const abbreviations = [...value.matchAll(/\b(seg|ter|qua|qui|sex|sab|dom)\b/gu)];
+      if (abbreviations.length >= 2)
+        for (const [abbreviation] of clause.matchAll(/\b(?:seg|ter|qua|qui|sex|sab|dom)\b/gu))
+          days.add(order[names.findIndex((name) => name.startsWith(abbreviation))]);
       return [...days];
     };
     // "não posso segunda; terça e quinta posso": denied days never enter.

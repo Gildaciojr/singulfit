@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { CoachPlanningExecutionService } from './coach-planning-execution.service';
 
-// D3 (22/10): "pode preparar minha ficha?" is authorized by its durable model
-// interpretation at entry; after a profile question, the resumed request must
-// stay authorized by that same receipt (it used to require the closed vocabulary).
+// D3 (22/10): a request outside the deterministic reading is authorized by its
+// durable model interpretation at entry; after a profile question, the resumed
+// request must stay authorized by that same receipt. B3 (23/10): "pode preparar
+// minha ficha?" is now read deterministically by the act frame, so the fixture
+// uses a request with no plan noun the lexical path could recognize.
 const original = {
   id: 'request-id',
-  content: 'pode preparar minha ficha?',
+  content: 'quero algo pra fazer na academia',
   timestamp: new Date('2026-10-22T19:00:00Z'),
 };
 const answer = {

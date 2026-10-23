@@ -14,6 +14,7 @@ import { isNutritionAdvice } from './nutrition-request.policy';
 import { affirmativePlanningText } from './planning-request-polarity.policy';
 import { ConversationMessageNormalizerService } from './conversation-message-normalizer.service';
 import { isWorkoutCurrentPlanRead } from '../../workout/v2/workout-current-plan-read.policy';
+import { narratedThirdPersonAct, requestActFrame } from './request-act-frame';
 
 @Injectable()
 export class ConversationOperationResolverService {
@@ -127,6 +128,8 @@ export class ConversationOperationResolverService {
     }
     if (
       !/\b(?:nao|nunca)\s+(?:quero|preciso)\b/u.test(text) &&
+      // B3: "ela faz o treino de manhã" narrates; it asks for nothing.
+      !narratedThirdPersonAct(message.original) &&
       (fullReplacement ||
         explicitWorkoutRequest ||
         /\b(gere|gerar|gera|crie|criar|cria|monte|montar|monta|elabore|elaborar|elabora|quero|preciso|faca|faz)\b/u.test(
@@ -138,6 +141,42 @@ export class ConversationOperationResolverService {
         /\b(plano|dieta|treino|cardapio|alimentacao|ficha)\b/u.test(text))
     ) {
       add(CONVERSATION_OPERATION.GENERATE_PLAN);
+    }
+    // B3: when the phrase policies found no plan operation, read the turn's
+    // act frame (verb morphology + determiner + polite modal + typo repair).
+    const planOperations: ConversationOperation[] = [
+      CONVERSATION_OPERATION.GENERATE_PLAN,
+      CONVERSATION_OPERATION.UPDATE_PLAN,
+      CONVERSATION_OPERATION.SUBSTITUTE_ITEM,
+      CONVERSATION_OPERATION.PRESENT_CURRENT_PLAN,
+      CONVERSATION_OPERATION.PRESENT_PLAN_STATUS,
+      CONVERSATION_OPERATION.REVIEW_PROGRESS,
+    ];
+    if (!candidates.some((operation) => planOperations.includes(operation))) {
+      const frame = requestActFrame(message.original);
+      const planScoped =
+        frame.object !== null ||
+        /\b(treino|ficha|exercicio|supino|agachamento|leg press|academia|musculacao|corrida|dieta|cardapio|refeicao)\b/u.test(
+          frame.repaired,
+        ) ||
+        recognized?.entities.some(
+          (entity) =>
+            entity.kind === 'EXERCISE' ||
+            entity.kind === 'WORKOUT_ARTIFACT' ||
+            entity.kind === 'NUTRITION_ARTIFACT' ||
+            entity.kind === 'MEAL',
+        ) === true;
+      const framed =
+        !planScoped || fullReplacement
+          ? null
+          : frame.act === 'CREATE'
+            ? CONVERSATION_OPERATION.GENERATE_PLAN
+            : frame.act === 'READ'
+              ? CONVERSATION_OPERATION.PRESENT_CURRENT_PLAN
+              : frame.act === 'UPDATE'
+                ? CONVERSATION_OPERATION.UPDATE_PLAN
+                : null;
+      if (framed) candidates.unshift(framed);
     }
     if (
       candidates.length === 0 &&

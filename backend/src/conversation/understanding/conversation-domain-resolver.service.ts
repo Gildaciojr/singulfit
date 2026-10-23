@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { isNutritionAdvice } from './nutrition-request.policy';
+import { repairDomainTypos } from './request-act-frame';
 import { dailyQuery, isNutritionMetricTopic } from './daily-query.policy';
 import type { ConversationUnderstandingInput } from '../contracts/conversation-understanding.contract';
 import type { ConversationReference } from '../contracts/conversation-entity.contract';
@@ -40,9 +41,11 @@ export class ConversationDomainResolverService {
     ) {
       candidates.add(CONVERSATION_DOMAIN.NUTRITION);
     }
+    // B3: a domain noun one edit away ("trino", "academa") still names it.
+    const repaired = repairDomainTypos(text);
     if (
       /\b(treino|treinar|ficha|exercicio|supino|academia|musculacao|corrida|correr|caminhar|caminhada|aerobico|cardio|bike|ciclismo|crossfit|calistenia|prova de \d+ km)\b/u.test(
-        text,
+        repaired,
       )
     ) {
       candidates.add(CONVERSATION_DOMAIN.WORKOUT);

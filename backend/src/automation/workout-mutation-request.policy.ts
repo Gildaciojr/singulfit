@@ -1,6 +1,7 @@
 import { isProductivePlanCreationRequest } from '../conversation/understanding/full-plan-replacement.policy';
 import { isExplicitWorkoutPlanAdjustment } from '../workout/v2/workout-plan-adjustment-request.policy';
 import type { CoachCommandIntent } from './coach-command.service';
+import { hasWorkoutEffectRefusal } from '../conversation/understanding/planning-request-polarity.policy';
 
 /** Whether a WORKOUT message asks to change the existing plan (not to create one). */
 export function isWorkoutMutationRequest(
@@ -8,6 +9,8 @@ export function isWorkoutMutationRequest(
   message: string | undefined,
 ): boolean {
   if (intent !== 'WORKOUT' || !message) return false;
+  // B3: "não quero treino agora" refuses an effect; it never changes the plan.
+  if (hasWorkoutEffectRefusal(message)) return false;
   const normalized = message
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')

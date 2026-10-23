@@ -11,6 +11,28 @@ export interface IntakeEvidence {
   readonly date?: string | null;
 }
 
+/**
+ * B3: a correction is recognized by its discourse structure, not one verb:
+ * an explicit revision ("corrige", "na verdade"), a self-repair ("errei",
+ * "me enganei", "ou melhor") or a contrast that denies what was reported and
+ * states the replacement ("não foi arroz, foi batata", "era peixe e não frango").
+ * The ledger still requires an owned, active target record of the same kind.
+ */
+export function correctionCue(folded: string): boolean {
+  return (
+    /\b(?:corrig\w*|corrij\w*|retific\w*|correcao|na verdade|registro)\b/u.test(
+      folded,
+    ) ||
+    /\b(?:errei|me enganei|enganei|digitei errado|escrevi errado|falei errado|na real|ou melhor|quer dizer|alias)\b/u.test(
+      folded,
+    ) ||
+    /\bnao (?:foi|era|foram|eram|comi|tomei|bebi|almocei|jantei|lanchei)\b[^.!?]*\b(?:foi|era|foram|eram|comi|tomei|bebi)\b/u.test(
+      folded,
+    ) ||
+    /\b(?:foi|era|foram|eram|comi|tomei|bebi)\b[^.!?]*\be nao\b/u.test(folded)
+  );
+}
+
 /** Validate quoted quantities, never infer a glass size or trust model arithmetic. */
 export function intakeEvidence(
   value: unknown,
@@ -31,22 +53,19 @@ export function intakeEvidence(
     return null;
   const action = input.action ?? 'ADD';
   const intent = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  // B3: the negation must govern the revision verb ("não apaga", "não precisa
+  // corrigir"). A negated fact inside a correction ("não foi arroz, corrige pra
+  // batata") is the correction itself, not a refusal of it.
   if (
     action !== 'ADD' &&
-    /\b(nao|evite|sem|pare)\b[^.!?]*\b(apag\w*|exclu\w*|corrig\w*|corrij\w*|retific\w*)\b/u.test(
+    /\b(?:nao|evite|sem|pare|nunca)\s+(?:(?:precisa|preciso|quero|queria|pode|podemos|deve|de|para|pra|o|a|os|as|me|voce|isso|esse|essa|esses|essas|meu|minha|registro|por favor|mais|ainda)\s+){0,4}(?:apag\w*|exclu\w*|corrig\w*|corrij\w*|retific\w*|remov\w*)\b/u.test(
       intent,
     )
   )
     return null;
   if (action === 'DELETE' && !/\b(apag\w*|exclu\w*|remov\w*)\b/u.test(intent))
     return null;
-  if (
-    action === 'CORRECT' &&
-    !/\b(corrig\w*|corrij\w*|retific\w*|correcao|na verdade|registro)\b/u.test(
-      intent,
-    )
-  )
-    return null;
+  if (action === 'CORRECT' && !correctionCue(intent)) return null;
   if (
     input.kind === 'WATER_GOAL' &&
     (!/\bminha meta\b/u.test(intent) ||
