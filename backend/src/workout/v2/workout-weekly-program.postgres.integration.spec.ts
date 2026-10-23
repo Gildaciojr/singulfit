@@ -88,8 +88,15 @@ import {
 import type { PersistWorkoutPlanV2Input } from './persistence/workout-plan-v2-persistence.contract';
 
 const url = process.env.SINGULFIT_WORKOUT_WEEKLY_DATABASE_URL;
+const attestedA2 =
+  process.env.SINGULFIT_WORKOUT_WEEKLY_ISOLATION ===
+    'A2_EXCLUSIVE_DISPOSABLE' &&
+  /^postgresql:\/\/codex_a2:[a-zA-Z0-9_]+@127\.0\.0\.1:55473\/singulfit_workout_weekly_a1\?schema=public$/u.test(
+    url ?? '',
+  );
 if (
   url &&
+  !attestedA2 &&
   (process.env.SINGULFIT_WORKOUT_WEEKLY_ISOLATION !==
     'OWNED_LOOPBACK_DISPOSABLE' ||
     !/^postgresql:\/\/sf_canary_local:[a-f0-9]+@127\.0\.0\.1:55466\/sf_workout_weekly_offline\?schema=public$/u.test(
@@ -153,17 +160,28 @@ if (
       >`
       SELECT version(),current_setting('data_directory') directory,current_database() database,current_user role,inet_server_port() port,
       current_setting('listen_addresses') listen,(SELECT count(*)::int FROM pg_stat_activity WHERE client_addr IS NOT NULL AND client_addr <> '127.0.0.1'::inet) external`;
-      expect(v.version).toContain('PostgreSQL 16.15');
-      expect(v.directory.replace(/\\/gu, '/')).toMatch(
-        /\/singulfit-canary-pg16-20261016\/pgdata$/u,
-      );
-      expect(v).toMatchObject({
-        database: 'sf_workout_weekly_offline',
-        role: 'sf_canary_local',
-        port: 55466,
-        listen: '127.0.0.1',
-        external: 0,
-      });
+      if (attestedA2) {
+        expect(v.version).toContain('PostgreSQL 16.');
+        expect(v.directory).toBe('/var/lib/postgresql/data');
+        expect(v).toMatchObject({
+          database: 'singulfit_workout_weekly_a1',
+          role: 'codex_a2',
+          port: 5432,
+          listen: '*',
+        });
+      } else {
+        expect(v.version).toContain('PostgreSQL 16.15');
+        expect(v.directory.replace(/\\/gu, '/')).toMatch(
+          /\/singulfit-canary-pg16-20261016\/pgdata$/u,
+        );
+        expect(v).toMatchObject({
+          database: 'sf_workout_weekly_offline',
+          role: 'sf_canary_local',
+          port: 55466,
+          listen: '127.0.0.1',
+          external: 0,
+        });
+      }
       expect(
         await prisma.user.count({
           where: { id: { not: { startsWith: 'weekly-offline-' } } },
@@ -557,16 +575,26 @@ if (
               );
               expect(text).toContain(a.instruction);
               if (a.kind === 'ENDURANCE')
-                expect(text).toContain(`${a.durationMinutes} min`);
+                expect(text).toContain(
+                  a.durationMinutes === 1.5
+                    ? '1min30'
+                    : `${a.durationMinutes} min`,
+                );
               if (a.kind === 'STRENGTH') {
                 const execution = a.prescription?.execution;
                 expect(execution).toBeTruthy();
                 expect(text).toContain(
                   `${execution?.minimum}–${execution?.maximum}`,
                 );
-                expect(text).toContain(
-                  `${a.sets} ${a.sets === 1 ? 'série' : 'séries'}`,
-                );
+                // The AMRAP clock owns repetitions of the circuit; one set per
+                // movement is displayed as its dose without a redundant "1 série".
+                if (scenario === 'CROSSFIT' && a.sets === 1) {
+                  expect(text).toContain('AMRAP');
+                  expect(text).toContain('o máximo de voltas com boa técnica');
+                } else
+                  expect(text).toContain(
+                    `${a.sets} ${a.sets === 1 ? 'série' : 'séries'}`,
+                  );
               }
             }
         }

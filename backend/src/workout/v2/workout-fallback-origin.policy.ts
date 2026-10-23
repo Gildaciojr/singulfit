@@ -1,3 +1,5 @@
+import { durableTextOperation } from '../../ai/durable-text-operation.contract';
+
 export interface WorkoutV15FallbackOrigin {
   readonly revision: 'V15_FALLBACK_V1';
   readonly userId: string;
@@ -30,8 +32,6 @@ export function isWorkoutV15FallbackOrigin(
     value.requestId === identity.requestId
   );
 }
-import { durableTextOperation } from '../../ai/durable-text-operation.contract';
-
 /** A crash between persisting the rejected V15 and starting V12 must not
  * turn a recoverable current operation into a permanently failed one. */
 export function isRecoverableWorkoutV15Rejection(

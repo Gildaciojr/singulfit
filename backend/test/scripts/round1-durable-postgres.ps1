@@ -1,3 +1,5 @@
+param([ValidateSet('Ordering', 'Workout')][string]$Suite = 'Ordering')
+
 $ErrorActionPreference = 'Stop'
 $containerName = 'singulfit-a2-certification-20261022'
 $inspectionText = & docker inspect $containerName
@@ -22,13 +24,25 @@ $settings = @{
   SINGULFIT_P0_A2_SERVER_ADDRESSES = ($addresses -join ',')
   OPENAI_API_KEY = $null
 }
+if ($Suite -eq 'Workout') {
+  $settings = @{
+    SINGULFIT_WORKOUT_WEEKLY_DATABASE_URL = 'postgresql://codex_a2:codex_a2_test_only@127.0.0.1:55473/singulfit_workout_weekly_a1?schema=public'
+    SINGULFIT_WORKOUT_WEEKLY_ISOLATION = 'A2_EXCLUSIVE_DISPOSABLE'
+    OPENAI_API_KEY = $null
+  }
+}
+$testPath = if ($Suite -eq 'Workout') {
+  'src/workout/v2/workout-weekly-program.postgres.integration.spec.ts'
+} else {
+  'src/activation/onboarding-ingress-order.postgres.integration.spec.ts'
+}
 $previous = @{}
 foreach ($name in $settings.Keys) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $testExit = 1
 Push-Location $backendRoot
 try {
   foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process') }
-  & node node_modules/jest/bin/jest.js --runInBand --runTestsByPath src/activation/onboarding-ingress-order.postgres.integration.spec.ts
+  & node node_modules/jest/bin/jest.js --runInBand --runTestsByPath $testPath
   $testExit = $LASTEXITCODE
 }
 finally {
@@ -36,3 +50,4 @@ finally {
   Pop-Location
 }
 exit $testExit
+
