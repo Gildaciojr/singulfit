@@ -44,8 +44,15 @@ export function applyWorkoutTargetedMutation(
     // V12+ owns dose, effort and metrics in the typed prescription too.
     // Retaining only legacy repetitions/intensity leaves a contradictory
     // execution or an unrequested effort change in an otherwise scoped edit.
+    // B5/H5 (23/10): execution and effort carry over; an absolute or %1RM
+    // load belongs to the ORIGINAL exercise and is never transferred to a
+    // different movement (leg press 120 kg is not a free squat load).
     ...(originals[0].prescription !== undefined
-      ? { prescription: originals[0].prescription }
+      ? {
+          prescription: originals[0].prescription
+            ? { ...originals[0].prescription, load: null }
+            : originals[0].prescription,
+        }
       : {}),
     activityKey,
   });

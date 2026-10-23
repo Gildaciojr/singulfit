@@ -127,3 +127,22 @@ Sem achado: os textos de renovação dizem "A renovação é manual. Gerar o PIX
 ## Ainda não revisado (próxima etapa do B5)
 - Workers: `base-outbox-worker.ts` não mudou desde a rodada 1.
 - `Checkout.tsx`: só o fluxo e os textos foram revisados, não o layout em celular. Isso fica para o B6, junto com a aceitação da experiência como cliente.
+
+## Correções aplicadas pelo Claude nos blocos do Codex (23/10, a pedido do proprietário, enquanto o Codex estava sem cota)
+| Achado | Correção | Teste |
+|---|---|---|
+| H5 carga herdada | `workout-targeted-mutation.policy.ts`: o substituto mantém `execution`/`effort` e recebe `load: null` | `a3-targeted-mutation.spec.ts` (+1) |
+| H4 terceiro léxico | `workout-generation-authorization.policy.ts`: veto `isThirdPartyWorkoutRequest` também no caminho léxico; "pra mim e pra minha esposa" continua permitido | `a5-third-party-lexical.spec.ts` (7) + corpus |
+| H4 ativação após estorno | `SubscriptionLifecycleService.activationStillCovered` (exige ciclo pago cobrindo **agora**) e `processSubscriptionActivated`, que não roda onboarding nem aviso sem cobertura atual | `integration-event-handlers.service.spec.ts` (+1) |
+| H3 cobrança dupla | `payment-settlement.service.ts`: pagamento aprovado numa fatura já paga por outro gera a auditoria `DUPLICATE_PAYMENT_REQUIRES_REFUND` e um log de erro (o estorno continua manual) | `payment-settlement.service.spec.ts` (+1) |
+| Contrato 4 | `audio-conversation.service.ts` e `evolution-webhook.service.ts` usam `requestedDeliveryRule` | regressão existente |
+| M3 | `checkout-storage.ts`: alternativa a `randomUUID` | — |
+
+Ainda abertos para o Codex:
+- **H2:** rodar a consulta somente leitura em produção antes do deploy.
+- **H1-A:** `declaredExperience`.
+- **M1:** pedido com várias cobranças.
+- **M5:** medir na bateria real.
+- **M7:** recuperação de senha.
+- Textos para o cliente.
+- O caso de cobertura **futura** sem cobertura atual. Hoje o aviso é suprimido; o contrato pedia informar a data de início.

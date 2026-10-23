@@ -38,6 +38,7 @@ import {
   unsupportedMessageKind,
   unsupportedMessageNeedsReply,
 } from './unsupported-message.policy';
+import { requestedDeliveryRule } from '../automation/requested-delivery-rule';
 
 @Injectable()
 export class EvolutionWebhookService {
@@ -707,10 +708,9 @@ export class EvolutionWebhookService {
         select: { id: true },
       });
       if (existing) return;
-      const rule = await transaction.automationRule.findUnique({
-        where: { code: 'DAILY_COACH' },
-      });
-      if (!rule?.enabled)
+      // B4: requested replies never depend on DAILY_COACH.
+      const rule = await requestedDeliveryRule(transaction);
+      if (!rule)
         throw new Error('Unsupported message automation unavailable');
       await transaction.userAutomationPreference.upsert({
         where: { userId: user.id },

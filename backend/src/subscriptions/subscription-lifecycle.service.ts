@@ -109,6 +109,21 @@ export class SubscriptionLifecycleService {
     return { scanned: subscriptions.length, processed };
   }
 
+  /**
+   * B5/H4 (23/10): an activation event can be consumed after a refund or a
+   * cancellation. Its age never authorizes current effects: onboarding and
+   * the activation notice require a paid cycle covering NOW.
+   */
+  async activationStillCovered(userId: string, now = new Date()): Promise<boolean> {
+    try {
+      await this.access.requireAccess(userId, now);
+      return true;
+    } catch (error: unknown) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
+  }
+
   async notifyActivated(
     userId: string,
     cycleNumber: number,

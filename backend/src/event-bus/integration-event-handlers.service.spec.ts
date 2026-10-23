@@ -448,6 +448,42 @@ describe('IntegrationEventHandlersService', () => {
     expect(activationJourney.processUser).toHaveBeenCalledWith('user-id');
   });
 
+  it('B5/H4: suppresses onboarding and notice when no paid cycle covers now', async () => {
+    const registry = new EventHandlerRegistry();
+    const activationJourney = { processUser: jest.fn() };
+    const lifecycle = {
+      ...subscriptionLifecycle(),
+      activationStillCovered: jest.fn().mockResolvedValue(false),
+      notifyActivated: jest.fn(),
+    };
+    const handlers = new IntegrationEventHandlersService(
+      registry,
+      {} as PagBankWebhookService,
+      {} as EvolutionWebhookService,
+      {} as NutritionService,
+      {} as NutritionVisionService,
+      {} as ResponseBuilderService,
+      {} as EvolutionSendService,
+      {} as CoachCommandService,
+      {} as AutomationService,
+      activationJourney as unknown as ActivationJourneyService,
+      { processTextMessage: jest.fn() } as unknown as ActivationOnboardingService,
+      acquisitionRollout() as unknown as ProfileAcquisitionInternalRolloutService,
+      lifecycle as unknown as SubscriptionLifecycleService,
+    );
+    handlers.onModuleInit();
+    await registry.get(INTERNAL_EVENT.SUBSCRIPTION_ACTIVATED)!(
+      outboxEvent(INTERNAL_EVENT.SUBSCRIPTION_ACTIVATED, {
+        userId: 'user-id',
+        subscriptionId: 'subscription-id',
+        cycleNumber: 2,
+      }),
+    );
+    expect(lifecycle.activationStillCovered).toHaveBeenCalledWith('user-id');
+    expect(activationJourney.processUser).not.toHaveBeenCalled();
+    expect(lifecycle.notifyActivated).not.toHaveBeenCalled();
+  });
+
   it('rejects a foreign meal from image handling before Vision or public response', async () => {
     const registry = new EventHandlerRegistry();
     const nutrition = {

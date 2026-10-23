@@ -1,5 +1,5 @@
-import { BadGatewayException, Injectable } from '@nestjs/common';
-import { PaymentProvider, Prisma } from '@prisma/client';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
+import { PaymentProvider, PaymentStatus, Prisma } from '@prisma/client';
 import { BillingService } from '../billing/billing.service';
 import { InvoicesService } from '../billing/invoices.service';
 import { EventBusService } from '../event-bus/event-bus.service';
@@ -18,10 +18,13 @@ export type PaymentSettlementOutcome =
   | 'APPROVED'
   | 'ALREADY_PROCESSED'
   | 'PAYMENT_NOT_FOUND'
+  | 'STATUS_UPDATED'
+  | 'REFUNDED'
   | 'IGNORED_STATUS';
 
 @Injectable()
 export class PaymentSettlementService {
+  private readonly logger = new Logger(PaymentSettlementService.name);
   private static readonly MAX_TRANSACTION_RETRIES = 3;
 
   constructor(
@@ -37,7 +40,119 @@ export class PaymentSettlementService {
   async settlePagBankPayment(
     canonicalPayment: CanonicalGatewayPayment,
   ): Promise<PaymentSettlementOutcome> {
+    const summary = canonicalPayment.amountSummary;
+    if (
+      summary &&
+      (!Number.isSafeInteger(summary.totalInCents) ||
+        !Number.isSafeInteger(summary.paidInCents) ||
+        !Number.isSafeInteger(summary.refundedInCents) ||
+        summary.totalInCents !== canonicalPayment.amountInCents ||
+        summary.totalInCents <= 0 ||
+        summary.paidInCents < 0 ||
+        summary.paidInCents > summary.totalInCents ||
+        summary.refundedInCents < 0 ||
+        summary.refundedInCents > summary.paidInCents)
+    ) {
+      throw new BadGatewayException('Resumo canônico de valores inválido');
+    }
+    const refundProven = summary && summary.refundedInCents > 0;
+    if (
+      refundProven &&
+      (!canonicalPayment.approvedAt ||
+        summary.paidInCents !== summary.totalInCents)
+    ) {
+      throw new BadGatewayException(
+        'Estorno sem prova canônica de pagamento integral',
+      );
+    }
+    if (refundProven && summary.refundedInCents === summary.totalInCents) {
+      const payment =
+        await this.paymentsService.findPagBankPayment(canonicalPayment);
+      if (!payment) return 'PAYMENT_NOT_FOUND';
+      this.billingService.assertCanonicalSettlement(payment, canonicalPayment);
+      return this.runSettlementTransaction(async (transaction) => {
+        const refund = await this.paymentsService.recordRefundInTransaction(
+          transaction,
+          {
+            paymentId: payment.id,
+            amountSummary: summary,
+            providerOrderId: canonicalPayment.providerOrderId,
+            providerPaymentId: canonicalPayment.providerPaymentId,
+            approvedAt: canonicalPayment.approvedAt as Date,
+          },
+        );
+        const access =
+          await this.subscriptionsService.reconcileRefundedInvoiceInTransaction(
+            transaction,
+            {
+              subscriptionId: payment.invoice.subscriptionId,
+              invoiceId: payment.invoiceId,
+              paymentId: payment.id,
+              providerPaymentId: canonicalPayment.providerPaymentId,
+              refundedAt: new Date(),
+              amountSummary: summary,
+            },
+          );
+        if (refund.changed) {
+          await this.auditService.recordInTransaction(transaction, {
+            userId: payment.invoice.subscription.userId,
+            action: 'PAYMENT_REFUND_RECONCILED',
+            entityType: AUDIT_ENTITY.PAYMENT,
+            entityId: payment.id,
+            metadata: { invoiceId: payment.invoiceId, ...summary, full: true },
+          });
+        }
+        return refund.changed || access.changed
+          ? 'REFUNDED'
+          : 'ALREADY_PROCESSED';
+      });
+    }
+    if (refundProven && canonicalPayment.status !== 'APPROVED') {
+      throw new BadGatewayException(
+        'Estorno parcial com status canônico contraditório',
+      );
+    }
     if (canonicalPayment.status !== 'APPROVED') {
+      if (
+        canonicalPayment.status === 'REJECTED' ||
+        canonicalPayment.status === 'CANCELED'
+      ) {
+        const payment =
+          await this.paymentsService.findPagBankPayment(canonicalPayment);
+        if (!payment) return 'PAYMENT_NOT_FOUND';
+        this.billingService.assertCanonicalSettlement(
+          payment,
+          canonicalPayment,
+        );
+        if (
+          canonicalPayment.status === 'CANCELED' &&
+          (payment.status === PaymentStatus.APPROVED ||
+            canonicalPayment.approvedAt ||
+            (summary?.paidInCents ?? 0) > 0) &&
+          payment.status !== PaymentStatus.REFUNDED
+        ) {
+          throw new BadGatewayException(
+            'Cancelamento de cobrança paga sem prova canônica do valor devolvido',
+          );
+        }
+        const nextStatus =
+          canonicalPayment.status === 'REJECTED'
+            ? PaymentStatus.REJECTED
+            : PaymentStatus.CANCELED;
+        if (payment.status === nextStatus) return 'ALREADY_PROCESSED';
+        const mutable: readonly PaymentStatus[] = [
+          PaymentStatus.CREATED,
+          PaymentStatus.PENDING,
+          PaymentStatus.PROCESSING,
+        ];
+        if (!mutable.includes(payment.status)) return 'IGNORED_STATUS';
+        await this.paymentsService.updateStatus(payment.id, {
+          status: nextStatus,
+          statusDetail: canonicalPayment.statusDetail,
+          failedAt: new Date().toISOString(),
+        });
+        return 'STATUS_UPDATED';
+      }
       return 'IGNORED_STATUS';
     }
 
@@ -55,6 +170,8 @@ export class PaymentSettlementService {
     }
 
     this.billingService.assertCanonicalSettlement(payment, canonicalPayment);
+    if (refundProven && payment.status === PaymentStatus.REFUNDED)
+      return 'ALREADY_PROCESSED';
 
     return this.runSettlementTransaction(async (transaction) => {
       const approval = await this.paymentsService.approveInTransaction(
@@ -74,19 +191,69 @@ export class PaymentSettlementService {
         payment.invoiceId,
         canonicalPayment.approvedAt as Date,
       );
-      const activation =
-        await this.subscriptionsService.activateForInvoiceInTransaction(
-          transaction,
-          {
-            subscriptionId: payment.invoice.subscriptionId,
-            invoiceId: payment.invoiceId,
-            approvedAt: canonicalPayment.approvedAt as Date,
-            provider: PaymentProvider.PAGBANK,
+      const refund = refundProven
+        ? await this.paymentsService.recordRefundInTransaction(transaction, {
+            paymentId: payment.id,
+            amountSummary: summary,
+            providerOrderId: canonicalPayment.providerOrderId,
             providerPaymentId: canonicalPayment.providerPaymentId,
-            paymentMethod: payment.method,
-          },
-        );
+            approvedAt: canonicalPayment.approvedAt as Date,
+          })
+        : null;
+      if (refund?.changed) {
+        await this.auditService.recordInTransaction(transaction, {
+          userId: payment.invoice.subscription.userId,
+          action: 'PAYMENT_REFUND_RECONCILED',
+          entityType: AUDIT_ENTITY.PAYMENT,
+          entityId: payment.id,
+          metadata: { invoiceId: payment.invoiceId, ...summary, full: false },
+        });
+      }
+      const activation = invoicePayment.changed
+        ? await this.subscriptionsService.activateForInvoiceInTransaction(
+            transaction,
+            {
+              subscriptionId: payment.invoice.subscriptionId,
+              invoiceId: payment.invoiceId,
+              approvedAt: canonicalPayment.approvedAt as Date,
+              provider: PaymentProvider.PAGBANK,
+              providerPaymentId: canonicalPayment.providerPaymentId,
+              paymentMethod: payment.method,
+            },
+          )
+        : null;
 
+      // B5/H3 (23/10): a timely provider approval may land after another
+      // payment already paid this invoice (PIX expired locally, then card).
+      // The customer paid twice: never absorb it silently.
+      if (approval.changed && !invoicePayment.changed) {
+        const otherApproved = await transaction.payment.count({
+          where: {
+            invoiceId: payment.invoiceId,
+            status: PaymentStatus.APPROVED,
+            id: { not: payment.id },
+          },
+        });
+        if (otherApproved > 0) {
+          await this.auditService.recordInTransaction(transaction, {
+            userId: payment.invoice.subscription.userId,
+            action: 'DUPLICATE_PAYMENT_REQUIRES_REFUND',
+            entityType: AUDIT_ENTITY.PAYMENT,
+            entityId: payment.id,
+            metadata: {
+              invoiceId: payment.invoiceId,
+              provider: PaymentProvider.PAGBANK,
+              providerPaymentId: canonicalPayment.providerPaymentId,
+              amount: payment.amount.toString(),
+              currency: payment.currency,
+              otherApprovedPayments: otherApproved,
+            },
+          });
+          this.logger.error(
+            `DUPLICATE_PAYMENT_REQUIRES_REFUND payment=${payment.id} invoice=${payment.invoiceId}`,
+          );
+        }
+      }
       if (approval.changed) {
         await this.auditService.recordInTransaction(transaction, {
           userId: payment.invoice.subscription.userId,
@@ -118,7 +285,7 @@ export class PaymentSettlementService {
         );
       }
 
-      if (activation.changed) {
+      if (activation?.changed) {
         await this.auditService.recordInTransaction(transaction, {
           userId: activation.subscription.userId,
           action: AUDIT_ACTION.SUBSCRIPTION_ACTIVATED,
@@ -152,9 +319,11 @@ export class PaymentSettlementService {
         );
       }
 
-      return approval.changed || invoicePayment.changed || activation.changed
+      return approval.changed || invoicePayment.changed || activation?.changed
         ? 'APPROVED'
-        : 'ALREADY_PROCESSED';
+        : refund?.changed
+          ? 'STATUS_UPDATED'
+          : 'ALREADY_PROCESSED';
     });
   }
 

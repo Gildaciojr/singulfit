@@ -114,6 +114,27 @@ describe('AudioConversationService.notifyUnavailable', () => {
     ).rejects.toThrow('Audio unavailable automation unavailable');
     expect(s.transaction.scheduledMessage.create).not.toHaveBeenCalled();
   });
+
+  it('B4: still replies through REQUESTED_REPLY when DAILY_COACH is off', async () => {
+    const s = createSubject();
+    s.transaction.automationRule.findUnique.mockResolvedValue({
+      id: 'daily-coach-rule-id',
+      enabled: false,
+    });
+    s.transaction.automationRule.upsert.mockResolvedValue({
+      id: 'requested-reply-rule-id',
+      code: 'REQUESTED_REPLY',
+      enabled: true,
+    });
+    await s.service.notifyUnavailable({ userId: USER, messageId: 'audio-id' });
+    expect(s.transaction.scheduledMessage.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          automationRuleId: 'requested-reply-rule-id',
+        }),
+      }),
+    );
+  });
 });
 
 function createSubject(
@@ -133,6 +154,12 @@ function createSubject(
       findUnique: jest
         .fn()
         .mockResolvedValue({ id: 'daily-coach-rule-id', enabled: true }),
+      // B4: fallback REQUESTED_REPLY rule when DAILY_COACH is off.
+      upsert: jest.fn().mockResolvedValue({
+        id: 'requested-reply-rule-id',
+        code: 'REQUESTED_REPLY',
+        enabled: false,
+      }),
     },
     userAutomationPreference: {
       upsert: jest.fn().mockResolvedValue({ id: 'preferences-id' }),

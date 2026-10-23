@@ -117,6 +117,71 @@ describe('PaymentSettlementService', () => {
     );
   });
 
+  it('B5/H3: flags a second approved payment for an already paid invoice', async () => {
+    const transaction = {
+      payment: { count: jest.fn().mockResolvedValue(1) },
+    };
+    const prisma = {
+      $transaction: jest.fn(
+        (operation: (t: Prisma.TransactionClient) => Promise<unknown>) =>
+          operation(transaction as unknown as Prisma.TransactionClient),
+      ),
+    };
+    const payment = {
+      id: 'late-pix-id',
+      invoiceId: 'invoice-id',
+      amount: new Prisma.Decimal('29.90'),
+      currency: Currency.BRL,
+      externalReference: 'pay_reference',
+      method: PaymentMethod.PIX,
+      status: PaymentStatus.EXPIRED,
+      invoice: { subscriptionId: 'subscription-id', subscription: { userId: 'user-id' } },
+    };
+    const auditService = { recordInTransaction: jest.fn() };
+    const service = new PaymentSettlementService(
+      prisma as unknown as PrismaService,
+      { assertCanonicalSettlement: jest.fn() } as unknown as BillingService,
+      {
+        findPagBankPayment: jest.fn().mockResolvedValue(payment),
+        approveInTransaction: jest.fn().mockResolvedValue({
+          payment: { ...payment, status: PaymentStatus.APPROVED },
+          changed: true,
+        }),
+      } as unknown as PaymentsService,
+      {
+        markPaidInTransaction: jest.fn().mockResolvedValue({ changed: false }),
+      } as unknown as InvoicesService,
+      {
+        activateForInvoiceInTransaction: jest.fn(),
+      } as unknown as SubscriptionsService,
+      auditService as unknown as AuditService,
+      { publish: jest.fn() } as unknown as EventBusService,
+    );
+    await service.settlePagBankPayment({
+      providerOrderId: 'ORDE_TEST',
+      providerPaymentId: 'CHAR_TEST',
+      externalReference: 'pay_reference',
+      status: 'APPROVED',
+      amountInCents: 2990,
+      currency: Currency.BRL,
+      approvedAt: new Date('2026-06-06T18:30:00.000Z'),
+    });
+    expect(transaction.payment.count).toHaveBeenCalledWith({
+      where: {
+        invoiceId: 'invoice-id',
+        status: PaymentStatus.APPROVED,
+        id: { not: 'late-pix-id' },
+      },
+    });
+    expect(auditService.recordInTransaction).toHaveBeenCalledWith(
+      transaction,
+      expect.objectContaining({
+        action: 'DUPLICATE_PAYMENT_REQUIRES_REFUND',
+        entityId: 'late-pix-id',
+      }),
+    );
+  });
+
   it('returns already processed without extending the subscription', async () => {
     const transaction = {};
     const prisma = {
@@ -187,7 +252,7 @@ describe('PaymentSettlementService', () => {
     expect(result).toBe('ALREADY_PROCESSED');
     expect(
       subscriptionsService.activateForInvoiceInTransaction,
-    ).toHaveBeenCalledTimes(1);
+    ).not.toHaveBeenCalled();
     expect(auditService.recordInTransaction).not.toHaveBeenCalled();
   });
 

@@ -27,9 +27,11 @@ export function isThirdPartyWorkoutRequest(text: string): boolean {
     .replace(/\p{Diacritic}/gu, '')
     .toLowerCase();
   return (
-    /\b(?:para|pra|pro)\s+(?:a\s+|o\s+)?(?:minha|meu|minhas|meus|sua|seu)\s+(?:esposa|mulher|marido|namorad[oa]|noiv[oa]|filh[oa]s?|irmaos?|irmas?|mae|pai|amig[oa]s?|cliente|clientes|alun[oa]s?|vizinh[oa]|colega|prim[oa]|ti[oa]|avo|sogr[oa])\b/u.test(
+    (/\b(?:para|pra|pro)\s+(?:a\s+|o\s+)?(?:minha|meu|minhas|meus|sua|seu)\s+(?:esposa|mulher|marido|namorad[oa]|noiv[oa]|filh[oa]s?|irmaos?|irmas?|mae|pai|amig[oa]s?|cliente|clientes|alun[oa]s?|vizinh[oa]|colega|prim[oa]|ti[oa]|avo|sogr[oa])\b/u.test(
       folded,
-    ) || /\b(?:para|pra)\s+(?:ele|ela|eles|elas)\b/u.test(folded)
+    ) || /\b(?:para|pra)\s+(?:ele|ela|eles|elas)\b/u.test(folded))
+    // "pra mim e pra minha esposa" still includes the customer's own plan.
+    && !/\b(?:pra|para)\s+(?:mim|nos)\b/u.test(folded)
   );
 }
 
@@ -53,6 +55,9 @@ export function isWorkoutEffectAuthorized(
     return !hasWorkoutEffectRefusal(text) && !isThirdPartyWorkoutRequest(text);
   // A quote proposes the request span; the established operation/domain policy
   // must independently recognize the requested effect. Modality is not consent.
+  // B5/H4 (23/10): the lexical path carries the same third-party veto as
+  // the interpreted one ("monta um treino pro meu filho" is not consent).
+  if (isThirdPartyWorkoutRequest(text)) return false;
   const intent = explicitPlanningIntent(request);
   const currentIntent =
     text === request ? intent : explicitPlanningIntent(text);

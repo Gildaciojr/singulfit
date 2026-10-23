@@ -85,6 +85,41 @@ describe('A3 targeted substitutions preserve the existing program', () => {
     expect(JSON.stringify({ source, candidate })).toBe(before);
   });
 
+  it('B5/H5: never transfers the original exercise load to the replacement', () => {
+    const original = {
+      ...strength('target'),
+      prescription: {
+        execution: {
+          kind: 'COUNT' as const,
+          minimum: 8,
+          maximum: 12,
+          perSide: false,
+          alternating: false,
+        },
+        effort: { kind: 'RIR' as const, value: 2 },
+        load: {
+          kind: 'LOAD_KG' as const,
+          value: 120,
+          basis: 'USER_REPORTED' as const,
+          referenceId: 'leg-press',
+        },
+        enduranceMetrics: [],
+      },
+    };
+    const { source, candidate } = fixture(original, {
+      ...original,
+      activityKey: 'alternative',
+      name: 'Agachamento livre',
+    });
+    const changed = applyWorkoutTargetedMutation(candidate, source, 'target')
+      .sessions[0].blocks[0].activities[0];
+    expect(changed.prescription).toMatchObject({
+      execution: original.prescription.execution,
+      effort: original.prescription.effort,
+      load: null,
+    });
+  });
+
   it('rejects an ambiguous mapping instead of silently choosing an alternative', () => {
     const original = strength('target');
     const replacement = { ...original, name: 'Agachamento na caixa' };
