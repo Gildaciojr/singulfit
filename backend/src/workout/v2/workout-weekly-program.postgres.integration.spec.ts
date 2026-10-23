@@ -574,12 +574,22 @@ if (
                   : a.name,
               );
               expect(text).toContain(a.instruction);
-              if (a.kind === 'ENDURANCE')
-                expect(text).toContain(
-                  a.durationMinutes === 1.5
-                    ? '1min30'
-                    : `${a.durationMinutes} min`,
+              if (a.kind === 'ENDURANCE') {
+                // Read the public clock back in seconds: decimal minutes are
+                // intentionally presented as 1min15 / 1min30 rather than 1.25.
+                const shownSeconds = [
+                  ...text.matchAll(
+                    /(?:(\d+)\s*min(?:(\d{2})(?!\d))?|(\d+)s)/gu,
+                  ),
+                ].map((match) =>
+                  match[3]
+                    ? Number(match[3])
+                    : Number(match[1]) * 60 + Number(match[2] ?? 0),
                 );
+                expect(shownSeconds).toContain(
+                  Math.round(a.durationMinutes * 60),
+                );
+              }
               if (a.kind === 'STRENGTH') {
                 const execution = a.prescription?.execution;
                 expect(execution).toBeTruthy();
