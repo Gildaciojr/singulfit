@@ -65,6 +65,7 @@ export class CheckoutInvoiceDto {
 
 export class CheckoutPaymentDto {
   id!: string;
+  idempotencyKey!: string;
   provider!: PaymentProvider;
   method!: PaymentMethod;
   status!: PaymentStatus;

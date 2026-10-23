@@ -1,8 +1,5 @@
-import {
-  declaredWorkoutEnvironment,
-  declaredWorkoutFrequency,
-  declaredWorkoutProfileFacts,
-} from './workout-declared-profile-facts';
+import { declaredWorkoutProfileFacts } from './workout-declared-profile-facts';
+import { interpretRequestFacts } from '../../context/profile-acquisition/request-fact-interpretation';
 import { workoutEquipmentBaseline } from './workout-equipment-defaults';
 import {
   deterministicWorkoutModality,
@@ -491,11 +488,14 @@ export class GenerateWorkoutPlanV2InputBuilder {
   ): WorkoutRecognizedContext {
     if (!message?.trim()) return Object.freeze({});
     const text = this.normalize(message);
-    const equipmentScope = declaredWorkoutProfileFacts(text).equipmentScope;
+    const profileFacts = legacyV9
+      ? declaredWorkoutProfileFacts(text)
+      : interpretRequestFacts(message).facts;
+    const equipmentScope = profileFacts.equipmentScope;
     const modality = resolution
       ? (resolution.modality ?? undefined)
       : this.declaredModality(text);
-    const environment = declaredWorkoutEnvironment(text);
+    const environment = profileFacts.environment;
     const experience = this.declaredExperience(text);
     const objective = this.declaredObjective(text);
     const objectives = this.declaredObjectives(text);
@@ -506,7 +506,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
       ? { available: this.declaredTrainingDays(text) }
       : this.trainingDayClauses(text);
     const availableTrainingDays = days.available;
-    const frequency = declaredWorkoutFrequency(text);
+    const frequency = profileFacts.weeklyFrequency;
     const duration = this.integer(
       text,
       /\b(\d{1,3})\s*(?:minutos?|min)\b/u,

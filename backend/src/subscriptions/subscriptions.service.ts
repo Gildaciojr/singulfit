@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   PaymentMethod,
   PaymentProvider,
+  PaymentStatus,
   SubscriptionStatus,
   PlanType,
   Prisma,
@@ -23,6 +24,10 @@ import {
 } from '../observability/observability.constants';
 
 import { lockCurrentCommercialOffer } from './commercial-plan.policy';
+import {
+  paidSubscriptionWindows,
+  paidWindowAt,
+} from './paid-subscription-coverage.policy';
 
 type SubscriptionWithPlan = Prisma.SubscriptionGetPayload<{
   include: { plan: true };
@@ -214,6 +219,13 @@ export class SubscriptionsService {
       ? dayjs(invoice.periodEnd)
       : periodStart.add(subscription.plan.billingIntervalCount, 'month');
     const gracePeriodEnd = periodEnd.add(this.getGracePeriodDays(), 'day');
+    const prepaid =
+      subscription.status === SubscriptionStatus.ACTIVE &&
+      subscription.currentPeriodStart !== null &&
+      subscription.currentPeriodStart <= input.approvedAt &&
+      subscription.currentPeriodEnd !== null &&
+      subscription.currentPeriodEnd > input.approvedAt &&
+      periodStart.toDate() > input.approvedAt;
     const activatedSubscription = await transaction.subscription.update({
       where: {
         id: input.subscriptionId,
@@ -229,7 +241,9 @@ export class SubscriptionsService {
         startedAt: subscription.startedAt ?? input.approvedAt,
         billingPeriodStart: periodStart.toDate(),
         billingPeriodEnd: periodEnd.toDate(),
-        currentPeriodStart: periodStart.toDate(),
+        currentPeriodStart: prepaid
+          ? subscription.currentPeriodStart
+          : periodStart.toDate(),
         currentPeriodEnd: periodEnd.toDate(),
         gracePeriodEnd: gracePeriodEnd.toDate(),
         cancelAtPeriodEnd: false,
@@ -250,6 +264,129 @@ export class SubscriptionsService {
       reactivated,
       cycleNumber: invoice.cycleNumber,
     };
+  }
+
+  async reconcileRefundedInvoiceInTransaction(
+    transaction: Prisma.TransactionClient,
+    input: {
+      subscriptionId: string;
+      invoiceId: string;
+      paymentId: string;
+      providerPaymentId: string;
+      refundedAt: Date;
+      amountSummary: {
+        totalInCents: number;
+        paidInCents: number;
+        refundedInCents: number;
+      };
+    },
+  ): Promise<{ changed: boolean }> {
+    const subscription = await transaction.subscription.findUnique({
+      where: { id: input.subscriptionId },
+      include: { plan: true },
+    });
+    const payment = await transaction.payment.findUnique({
+      where: { id: input.paymentId },
+      include: { invoice: true },
+    });
+    const amounts = input.amountSummary;
+    if (
+      !subscription ||
+      !payment ||
+      payment.invoiceId !== input.invoiceId ||
+      payment.invoice.subscriptionId !== subscription.id ||
+      payment.status !== PaymentStatus.REFUNDED ||
+      payment.provider !== PaymentProvider.PAGBANK ||
+      payment.providerPaymentId !== input.providerPaymentId ||
+      !Number.isFinite(input.refundedAt.getTime()) ||
+      !Number.isSafeInteger(amounts.totalInCents) ||
+      amounts.totalInCents <= 0 ||
+      amounts.totalInCents !== amounts.paidInCents ||
+      amounts.totalInCents !== amounts.refundedInCents ||
+      amounts.totalInCents !== payment.amount.mul(100).toNumber()
+    ) {
+      throw new ConflictException(
+        'Estorno integral não corresponde ao pagamento e ciclo da assinatura',
+      );
+    }
+    const windows = (
+      await paidSubscriptionWindows(
+        transaction,
+        subscription.id,
+        subscription.plan.billingIntervalCount,
+      )
+    ).filter((window) => window.end > input.refundedAt);
+    // A refund can arrive before the approval webhook. Its payment ledger is
+    // authoritative, but a never-activated subscription has no access to revoke.
+    if (!subscription.activationInvoiceId && windows.length === 0) {
+      return { changed: false };
+    }
+    const current = paidWindowAt(windows, input.refundedAt);
+    const next = windows
+      .filter((window) => window.start > input.refundedAt)
+      .sort((left, right) => left.start.getTime() - right.start.getTime())[0];
+    const first = current ?? next;
+    const lastEnd = windows.length
+      ? windows.reduce(
+          (end, window) => (window.end > end ? window.end : end),
+          windows[0].end,
+        )
+      : new Date(
+          Math.min(
+            subscription.currentPeriodEnd?.getTime() ??
+              input.refundedAt.getTime(),
+            input.refundedAt.getTime(),
+          ),
+        );
+    const status =
+      subscription.status === SubscriptionStatus.ACTIVE && !first
+        ? SubscriptionStatus.EXPIRED
+        : subscription.status;
+    const start =
+      first?.start ??
+      (subscription.currentPeriodStart &&
+      subscription.currentPeriodStart < lastEnd
+        ? subscription.currentPeriodStart
+        : null);
+    const endedAt =
+      status === SubscriptionStatus.EXPIRED
+        ? (subscription.endedAt ?? lastEnd)
+        : subscription.endedAt;
+    const changed =
+      status !== subscription.status ||
+      subscription.currentPeriodStart?.getTime() !== start?.getTime() ||
+      subscription.currentPeriodEnd?.getTime() !== lastEnd.getTime() ||
+      subscription.endedAt?.getTime() !== endedAt?.getTime();
+    if (!changed) return { changed: false };
+    await transaction.subscription.update({
+      where: { id: subscription.id, version: subscription.version },
+      data: {
+        status,
+        currentPeriodStart: start,
+        currentPeriodEnd: lastEnd,
+        billingPeriodStart: start,
+        billingPeriodEnd: lastEnd,
+        gracePeriodEnd: dayjs(lastEnd)
+          .add(this.getGracePeriodDays(), 'day')
+          .toDate(),
+        endedAt,
+        version: { increment: 1 },
+      },
+    });
+    await this.auditService.recordInTransaction(transaction, {
+      userId: subscription.userId,
+      action: 'SUBSCRIPTION_REFUND_RECONCILED',
+      entityType: 'SUBSCRIPTION',
+      entityId: subscription.id,
+      metadata: {
+        invoiceId: input.invoiceId,
+        paymentId: input.paymentId,
+        remainingPaidCycles: windows.length,
+        accessCoveredAtRefund: current !== undefined,
+        status,
+      },
+    });
+    return { changed: true };
   }
 
   async cancelForUser(

@@ -1,11 +1,12 @@
 import { CommercialPlanType } from "@/lib/commercial-plans";
 
-const DEFAULT_API_BASE_URL = import.meta.env.DEV
+const DEFAULT_API_BASE_URL = import.meta.env?.DEV
   ? "http://localhost:3000/api/v1"
   : "https://api.singulfit.com.br/api/v1";
 
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? DEFAULT_API_BASE_URL;
+  import.meta.env?.VITE_API_BASE_URL?.replace(/\/$/, "") ??
+  DEFAULT_API_BASE_URL;
 
 export type CheckoutStatus =
   | "NO_PENDING_CHECKOUT"
@@ -70,9 +71,11 @@ export type RegisterCheckoutResponse = {
 
 export type CreatePixPayload = {
   idempotencyKey: string;
+  renewal?: boolean;
 };
 
 export type CreateCreditCardPayload = {
+  renewal?: boolean;
   encryptedCard: string;
   holderName: string;
   holderCpf: string;
@@ -152,6 +155,7 @@ export type CheckoutStatusResponse = {
   } | null;
   payment: {
     id: string;
+    idempotencyKey?: string;
     provider: string;
     method: string;
     status: string;
@@ -194,6 +198,13 @@ export function registerCheckout(
     method: "POST",
     body: payload,
   });
+}
+
+export function loginCheckout(
+  email: string,
+  password: string,
+): Promise<{ tokens: AuthTokensResponse }> {
+  return request("/auth/login", { method: "POST", body: { email, password } });
 }
 
 export function createPixPayment(
@@ -248,15 +259,21 @@ export function getCheckoutStatus(
   );
 }
 
+const refreshesInFlight = new Map<string, Promise<RefreshCheckoutResponse>>();
+
 export function refreshCheckoutSession(
   refreshToken: string,
 ): Promise<RefreshCheckoutResponse> {
-  return request("/auth/refresh", {
+  const current = refreshesInFlight.get(refreshToken);
+  if (current) return current;
+  const pending = request<RefreshCheckoutResponse>("/auth/refresh", {
     method: "POST",
     body: {
       refreshToken,
     },
-  });
+  }).finally(() => refreshesInFlight.delete(refreshToken));
+  refreshesInFlight.set(refreshToken, pending);
+  return pending;
 }
 
 async function request<TResponse>(

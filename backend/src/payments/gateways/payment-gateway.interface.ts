@@ -66,6 +66,12 @@ export type GatewayPaymentStatus =
   | 'CANCELED'
   | 'UNKNOWN';
 
+export interface CanonicalPaymentAmountSummary {
+  totalInCents: number;
+  paidInCents: number;
+  refundedInCents: number;
+}
+
 export interface CanonicalGatewayPayment {
   providerOrderId: string;
   providerPaymentId: string;
@@ -74,6 +80,7 @@ export interface CanonicalGatewayPayment {
   statusDetail?: string;
   amountInCents: number;
   currency: string;
+  amountSummary?: CanonicalPaymentAmountSummary;
   approvedAt?: Date;
   cardBrand?: string;
   cardLastFour?: string;

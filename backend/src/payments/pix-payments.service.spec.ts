@@ -52,6 +52,7 @@ describe('PixPaymentsService', () => {
       expiresAt: expiration,
     };
     const paymentsService = {
+      findIdempotentForUser: jest.fn().mockResolvedValue(null),
       findCurrentByInvoiceId: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue(createdPayment),
       updateStatus: jest.fn().mockResolvedValue({
@@ -138,6 +139,7 @@ describe('PixPaymentsService', () => {
       expiresAt: expiration,
     };
     const paymentsService = {
+      findIdempotentForUser: jest.fn().mockResolvedValue(null),
       findCurrentByInvoiceId: jest.fn().mockResolvedValue(currentPayment),
       create: jest.fn(),
       updateStatus: jest.fn(),
@@ -228,6 +230,7 @@ describe('PixPaymentsService', () => {
       pixTicketUrl: 'https://api.pagseguro.com/new-qrcode.png',
     };
     const paymentsService = {
+      findIdempotentForUser: jest.fn().mockResolvedValue(null),
       findCurrentByInvoiceId: jest.fn().mockResolvedValue(stalePayment),
       create: jest.fn().mockResolvedValue(createdPayment),
       updateStatus: jest
@@ -262,6 +265,11 @@ describe('PixPaymentsService', () => {
     });
 
     expect(result.paymentId).toBe('new-payment-id');
+    const requestedExpiration = paymentsService.create.mock.calls[0]?.[0]
+      ?.expiresAt as string;
+    expect(new Date(requestedExpiration).getTime()).toBeGreaterThan(
+      Date.now() + 29 * 60 * 1000,
+    );
     expect(result.providerPaymentId).toBe('QRCO_NEW');
     expect(paymentsService.updateStatus).toHaveBeenNthCalledWith(
       1,

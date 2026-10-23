@@ -27,6 +27,8 @@ export class BillingService {
       amount: Prisma.Decimal;
       currency: string;
       externalReference: string;
+      providerOrderId?: string | null;
+      providerPaymentId?: string | null;
     },
     canonicalPayment: CanonicalGatewayPayment,
   ): void {
@@ -36,7 +38,11 @@ export class BillingService {
       !localAmountInCents.isInteger() ||
       localAmountInCents.toNumber() !== canonicalPayment.amountInCents ||
       payment.currency !== canonicalPayment.currency ||
-      payment.externalReference !== canonicalPayment.externalReference
+      payment.externalReference !== canonicalPayment.externalReference ||
+      (payment.providerOrderId != null &&
+        payment.providerOrderId !== canonicalPayment.providerOrderId) ||
+      (payment.providerPaymentId?.startsWith('CHAR_') &&
+        payment.providerPaymentId !== canonicalPayment.providerPaymentId)
     ) {
       throw new BadRequestException(
         'Pagamento canônico não corresponde ao pagamento local',
@@ -96,6 +102,15 @@ export class BillingService {
       throw new BadRequestException('O plano selecionado não está ativo');
     }
 
+    if (
+      !allowActiveRenewal &&
+      subscription.status === SubscriptionStatus.ACTIVE
+    ) {
+      throw new ConflictException(
+        'Assinatura ativa; uma nova cobrança exige renovação autorizada',
+      );
+    }
+
     const existingInvoice = await this.prisma.invoice.findFirst({
       where: {
         subscriptionId: subscription.id,
@@ -110,14 +125,6 @@ export class BillingService {
         invoice: existingInvoice,
       };
     }
-
-    if (
-      !allowActiveRenewal &&
-      subscription.status === SubscriptionStatus.ACTIVE
-    )
-      throw new ConflictException(
-        'Assinatura ativa; uma nova cobrança exige renovação autorizada',
-      );
 
     const latestInvoice = await this.prisma.invoice.findFirst({
       where: { subscriptionId: subscription.id },

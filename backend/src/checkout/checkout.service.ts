@@ -7,6 +7,10 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  paidSubscriptionWindows,
+  paidWindowAt,
+} from '../subscriptions/paid-subscription-coverage.policy';
+import {
   CheckoutInvoiceDto,
   CheckoutPaymentDto,
   CheckoutPlanDto,
@@ -72,7 +76,34 @@ export class CheckoutService {
       throw new NotFoundException('Usuário não encontrado');
     }
 
-    const subscription = await this.findCheckoutSubscription(userId);
+    let subscription = await this.findCheckoutSubscription(userId);
+    const at = new Date();
+    let coverageStatus: CheckoutStatus | undefined;
+    if (
+      subscription?.status === SubscriptionStatus.ACTIVE &&
+      subscription.activationInvoiceId
+    ) {
+      const windows = await paidSubscriptionWindows(
+        this.prisma,
+        subscription.id,
+        subscription.plan.billingIntervalCount,
+      );
+      const current = paidWindowAt(windows, at);
+      if (current) {
+        subscription = { ...subscription, currentPeriodStart: current.start };
+      } else {
+        const next = windows
+          .filter((window) => window.start > at)
+          .sort(
+            (left, right) => left.start.getTime() - right.start.getTime(),
+          )[0];
+        coverageStatus = next
+          ? CheckoutStatus.PAID_ACTIVATING
+          : CheckoutStatus.EXPIRED;
+        if (next)
+          subscription = { ...subscription, currentPeriodStart: next.start };
+      }
+    }
     const invoice = subscription?.invoices[0] ?? null;
     const payment = invoice?.payments[0] ?? null;
 
@@ -81,12 +112,9 @@ export class CheckoutService {
       subscription: subscription ? this.toSubscriptionDto(subscription) : null,
       invoice: invoice ? this.toInvoiceDto(invoice) : null,
       payment: payment ? this.toPaymentDto(payment) : null,
-      checkoutStatus: this.resolveCheckoutStatus(
-        subscription,
-        invoice,
-        payment,
-        new Date(),
-      ),
+      checkoutStatus:
+        coverageStatus ??
+        this.resolveCheckoutStatus(subscription, invoice, payment, at),
     };
   }
 
@@ -102,6 +130,7 @@ export class CheckoutService {
             SubscriptionStatus.PENDING_PAYMENT,
             SubscriptionStatus.PAST_DUE,
             SubscriptionStatus.EXPIRED,
+            SubscriptionStatus.CANCELED,
           ],
         },
       },
@@ -137,8 +166,23 @@ export class CheckoutService {
       return CheckoutStatus.NO_PENDING_CHECKOUT;
     }
 
+    if (invoice?.status === InvoiceStatus.OPEN && payment) {
+      return this.resolvePendingPaymentStatus(invoice, payment, at);
+    }
+
     switch (subscription.status) {
       case SubscriptionStatus.ACTIVE:
+        {
+          const periodEnd =
+            subscription.currentPeriodEnd ?? subscription.billingPeriodEnd;
+          if (!periodEnd) return CheckoutStatus.PAID_ACTIVATING;
+          if (
+            periodEnd <= at ||
+            (subscription.endedAt && subscription.endedAt <= at)
+          ) {
+            return CheckoutStatus.EXPIRED;
+          }
+        }
         return CheckoutStatus.ACTIVE;
       case SubscriptionStatus.PAST_DUE:
         return CheckoutStatus.PAST_DUE;
@@ -147,7 +191,7 @@ export class CheckoutService {
       case SubscriptionStatus.PENDING_PAYMENT:
         return this.resolvePendingPaymentStatus(invoice, payment, at);
       case SubscriptionStatus.CANCELED:
-        return CheckoutStatus.NO_PENDING_CHECKOUT;
+        return CheckoutStatus.EXPIRED;
     }
   }
 
@@ -245,6 +289,7 @@ export class CheckoutService {
   private toPaymentDto(payment: CheckoutPaymentRecord): CheckoutPaymentDto {
     return {
       id: payment.id,
+      idempotencyKey: payment.idempotencyKey,
       provider: payment.provider,
       method: payment.method,
       status: payment.status,

@@ -60,8 +60,17 @@ export class CreditCardPaymentsService {
     userId: string,
     data: CreateCreditCardPaymentDto,
   ): Promise<CreditCardPaymentResponseDto> {
-    const { subscription, invoice } =
-      await this.billingService.getOrCreateInitialInvoice(userId);
+    const previous = await this.paymentsService.findIdempotentForUser(
+      userId,
+      data.idempotencyKey,
+      PaymentMethod.CREDIT_CARD,
+    );
+    if (previous?.providerOrderId && previous.providerPaymentId) {
+      return this.toResponse(previous);
+    }
+    const { subscription, invoice } = await (data.renewal === true
+      ? this.billingService.getOrCreatePayableInvoice(userId)
+      : this.billingService.getOrCreateInitialInvoice(userId));
     const customer = this.buildCustomer(subscription.user);
     const holderCpf = data.holderCpf.replace(/\D/g, '');
     const currentPayment = await this.paymentsService.findCurrentByInvoiceId(

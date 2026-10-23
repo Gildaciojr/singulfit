@@ -1,8 +1,8 @@
 import { useCommercialOffers } from "@/hooks/useCommercialOffers";
 import { unavailableCommercialPlan } from "@/lib/commercial-offers";
-import { FormEvent, ReactNode, useState } from "react";
+import { FormEvent, ReactNode, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
@@ -32,8 +32,10 @@ import {
   CreditCardPaymentResponse,
   CreateCreditCardPayload,
   getCreditCardPublicKey,
+  getCheckoutStatus,
   PixPaymentResponse,
   registerCheckout,
+  loginCheckout,
   refreshCheckoutSession,
 } from "@/lib/api";
 import { encryptPagBankCard, loadPagBankSdk } from "@/lib/pagbank-sdk";
@@ -46,6 +48,8 @@ import {
 } from "@/lib/commercial-plans";
 import {
   clearCheckoutSession,
+  checkoutPixAttempt,
+  resumeCheckoutPixAttempt,
   readCheckoutAccessToken,
   readCheckoutRefreshToken,
   saveCheckoutSession,
@@ -107,17 +111,21 @@ const initialCardFormState: CardFormState = {
 };
 
 export default function Checkout() {
+  const queryClient = useQueryClient();
+  const [loginMode, setLoginMode] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
+  const pixRequestInFlight = useRef(false);
   const params = useParams<CheckoutRouteParams>();
   const navigate = useNavigate();
   const initialPlan = commercialPlanFromRouteParam(params.planType);
-  const [selectedPlan, setSelectedPlan] =
-    useState<CommercialPlanType>(initialPlan.type);
+  const [selectedPlan, setSelectedPlan] = useState<CommercialPlanType>(
+    initialPlan.type,
+  );
   const [form, setForm] = useState<RegisterFormState>(initialFormState);
   const [errors, setErrors] = useState<RegisterFormErrors>({});
   const [paymentMethod, setPaymentMethod] =
     useState<PaymentMethodOption>("PIX");
-  const [cardForm, setCardForm] =
-    useState<CardFormState>(initialCardFormState);
+  const [cardForm, setCardForm] = useState<CardFormState>(initialCardFormState);
   const [cardErrors, setCardErrors] = useState<CardFormErrors>({});
   const [savedCheckoutSession, setSavedCheckoutSession] =
     useState<SavedCheckoutSession | null>(() => readSavedCheckoutSession());
@@ -128,9 +136,7 @@ export default function Checkout() {
     useState<CreditCardPaymentResponse | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [securePaymentLoading, setSecurePaymentLoading] = useState(false);
-  const [pollingStartedAt, setPollingStartedAt] = useState<number | null>(
-    null,
-  );
+  const [pollingStartedAt, setPollingStartedAt] = useState<number | null>(null);
 
   const offers = useCommercialOffers();
   const checkoutStatus = useCheckoutStatus({
@@ -144,19 +150,31 @@ export default function Checkout() {
   const offer = offers.data?.[selectedPlan];
   const contracted = checkoutStatus.data?.subscription;
   const plan: CommercialPlan = contracted
-    ? { ...unavailableCommercialPlan(contracted.plan.type), name: contracted.plan.name,
-        displayName: contracted.plan.name, price: Number(contracted.amount),
-        description: "Condições da sua assinatura contratada.", features: [] }
-    : offer ?? unavailableCommercialPlan(selectedPlan);
+    ? {
+        ...unavailableCommercialPlan(contracted.plan.type),
+        name: contracted.plan.name,
+        displayName: contracted.plan.name,
+        price: Number(contracted.amount),
+        description: "Condições da sua assinatura contratada.",
+        features: [],
+      }
+    : (offer ?? unavailableCommercialPlan(selectedPlan));
 
   const registerMutation = useMutation({
     mutationFn: registerCheckout,
   });
   const pixMutation = useMutation({
-    mutationFn: (token: string) =>
+    mutationFn: ({
+      token,
+      renewal = false,
+    }: {
+      token: string;
+      renewal?: boolean;
+    }) =>
       createPixPayment(
         {
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey: checkoutPixAttempt(),
+          renewal,
         },
         token,
       ),
@@ -217,7 +235,13 @@ export default function Checkout() {
 
   async function submitRegister(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!offer) { toast({ title: "Oferta indisponível", description: "Confira o catálogo antes de contratar." }); return; }
+    if (!offer) {
+      toast({
+        title: "Oferta indisponível",
+        description: "Confira o catálogo antes de contratar.",
+      });
+      return;
+    }
     const validation = validateForm(form);
     const cardValidation =
       paymentMethod === "CREDIT_CARD" ? validateCardForm(cardForm) : {};
@@ -242,7 +266,9 @@ export default function Checkout() {
         offerPlanId: offer.id,
       });
 
+      clearCheckoutSession();
       saveCheckoutSession(registerResult.tokens, selectedPlan);
+      setForm((current) => ({ ...current, password: "" }));
       setSavedCheckoutSession(registerResult.tokens);
       setAccessToken(registerResult.tokens.accessToken);
       setRefreshToken(registerResult.tokens.refreshToken);
@@ -250,9 +276,9 @@ export default function Checkout() {
       setPollingStartedAt(Date.now());
 
       if (paymentMethod === "PIX") {
-        const pix = await pixMutation.mutateAsync(
-          registerResult.tokens.accessToken,
-        );
+        const pix = await pixMutation.mutateAsync({
+          token: registerResult.tokens.accessToken,
+        });
         setPixPayment(pix);
         toast({
           title: "PIX gerado",
@@ -292,23 +318,76 @@ export default function Checkout() {
     }
   }
 
-  async function retryPix() {
+  async function retryPix(renewal = false) {
+    if (pixRequestInFlight.current) return;
     if (!accessToken && !refreshToken) {
       expireCheckoutSession();
       return;
     }
 
+    pixRequestInFlight.current = true;
     try {
-      const pix = await createPixWithSessionRefresh();
+      const previous = checkoutStatus.data?.payment;
+      if (
+        previous?.method === "PIX" &&
+        previous.status === "CREATED" &&
+        previous.idempotencyKey
+      ) {
+        resumeCheckoutPixAttempt(previous.idempotencyKey);
+      }
+      if (
+        (currentStatus === "PAYMENT_EXPIRED" ||
+          currentStatus === "PAYMENT_FAILED" ||
+          renewal) &&
+        previous?.status !== "CREATED"
+      ) {
+        checkoutPixAttempt(
+          checkoutStatus.data?.payment?.id ??
+            checkoutStatus.data?.invoice?.id ??
+            "initial-payment",
+        );
+      }
+      const { payment: pix, token } = await createPixWithSessionRefresh(
+        renewal || contracted?.status !== "PENDING_PAYMENT",
+      );
 
       setPixPayment(pix);
       setPollingStartedAt(Date.now());
+      const status = await getCheckoutStatus(token);
+      queryClient.setQueryData(["checkout-status", token], status);
     } catch (error: unknown) {
       toast({
         title: "Não foi possível gerar um novo PIX",
         description: errorMessage(error),
         variant: "destructive",
       });
+    } finally {
+      pixRequestInFlight.current = false;
+    }
+  }
+
+  async function submitLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoggingIn(true);
+    try {
+      const result = await loginCheckout(
+        form.email.trim().toLowerCase(),
+        form.password,
+      );
+      clearCheckoutSession();
+      setForm((current) => ({ ...current, password: "" }));
+      setPixPayment(null);
+      setCreditCardPayment(null);
+      handleTokenRefresh(result.tokens);
+      setPollingStartedAt(Date.now());
+    } catch (error: unknown) {
+      toast({
+        title: "Não foi possível entrar",
+        description: errorMessage(error),
+        variant: "destructive",
+      });
+    } finally {
+      setLoggingIn(false);
     }
   }
 
@@ -351,10 +430,18 @@ export default function Checkout() {
     setSessionExpired(false);
   }
 
-  async function createPixWithSessionRefresh(): Promise<PixPaymentResponse> {
+  async function createPixWithSessionRefresh(
+    renewal = false,
+  ): Promise<{ payment: PixPaymentResponse; token: string }> {
     if (accessToken) {
       try {
-        return await pixMutation.mutateAsync(accessToken);
+        return {
+          payment: await pixMutation.mutateAsync({
+            token: accessToken,
+            renewal,
+          }),
+          token: accessToken,
+        };
       } catch (error: unknown) {
         if (!(error instanceof ApiError) || error.statusCode !== 401) {
           throw error;
@@ -371,7 +458,11 @@ export default function Checkout() {
 
     handleTokenRefresh(refreshed.tokens);
 
-    return pixMutation.mutateAsync(refreshed.tokens.accessToken);
+    const payment = await pixMutation.mutateAsync({
+      token: refreshed.tokens.accessToken,
+      renewal,
+    });
+    return { payment, token: refreshed.tokens.accessToken };
   }
 
   async function createCreditCardPaymentSecurely(
@@ -460,44 +551,188 @@ export default function Checkout() {
         </Link>
 
         <section className="mt-3 grid min-w-0 gap-5 sm:gap-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:items-start lg:gap-7">
-          <PlanSummary plan={plan} availablePlans={Object.values(offers.data ?? {})} priceAvailable={Boolean(offer || contracted)} onSelectPlan={selectPlan} />
+          <PlanSummary
+            plan={plan}
+            availablePlans={contracted ? [] : Object.values(offers.data ?? {})}
+            priceAvailable={Boolean(offer || contracted)}
+            onSelectPlan={selectPlan}
+          />
 
-          {!accessToken && sessionExpired ? (
-            <SessionExpiredCard onRestart={() => setSessionExpired(false)} />
+          {!accessToken && loginMode ? (
+            <Card>
+              <CardContent className="p-5">
+                <h2 className="text-2xl font-bold">Entre na sua conta</h2>
+                <p className="mt-2 text-sm">
+                  Retome seu pagamento ou renove mantendo seu histórico.
+                </p>
+                <form onSubmit={submitLogin} className="mt-5 grid gap-3">
+                  <Label htmlFor="account-email">E-mail</Label>
+                  <Input
+                    id="account-email"
+                    type="email"
+                    autoComplete="username"
+                    required
+                    value={form.email}
+                    onChange={(event) =>
+                      updateField("email", event.target.value)
+                    }
+                  />
+                  <Label htmlFor="account-password">Senha</Label>
+                  <Input
+                    id="account-password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={form.password}
+                    onChange={(event) =>
+                      updateField("password", event.target.value)
+                    }
+                  />
+                  <Button type="submit" disabled={loggingIn}>
+                    {loggingIn ? "Entrando..." : "Entrar e continuar"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setLoginMode(false)}
+                  >
+                    Voltar
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          ) : !accessToken && sessionExpired ? (
+            <SessionExpiredCard
+              onRestart={() => {
+                setSessionExpired(false);
+                setLoginMode(true);
+              }}
+            />
           ) : !accessToken && savedCheckoutSession ? (
             <SavedCheckoutCard
               onContinue={continueSavedCheckout}
               onStartNew={startNewCheckout}
             />
           ) : !accessToken ? (
-            <RegisterCard
-              cardErrors={cardErrors}
-              cardForm={cardForm}
-              errors={errors}
-              form={form}
-              onCardChange={updateCardField}
-              onChange={updateField}
-              onPaymentMethodChange={selectPaymentMethod}
-              onSubmit={submitRegister}
-              paymentMethod={paymentMethod}
-              plan={plan}
-              submitting={submitting}
-              priceAvailable={Boolean(offer || contracted)}
-            />
+            <div>
+              <Button
+                className="mb-3"
+                variant="outline"
+                onClick={() => setLoginMode(true)}
+              >
+                Já tem conta? Entrar e continuar
+              </Button>
+              <RegisterCard
+                cardErrors={cardErrors}
+                cardForm={cardForm}
+                errors={errors}
+                form={form}
+                onCardChange={updateCardField}
+                onChange={updateField}
+                onPaymentMethodChange={selectPaymentMethod}
+                onSubmit={submitRegister}
+                paymentMethod={paymentMethod}
+                plan={plan}
+                submitting={submitting}
+                priceAvailable={Boolean(offer || contracted)}
+              />
+            </div>
           ) : currentStatus === "ACTIVE" ? (
-            <ApprovedCard />
+            <ApprovedCard
+              onRenew={() => retryPix(true)}
+              renewing={pixMutation.isPending}
+            />
+          ) : currentStatus === "EXPIRED" ||
+            currentStatus === "PAST_DUE" ||
+            (currentStatus === "WAITING_PAYMENT" &&
+              (!currentPayment ||
+                (checkoutStatus.data?.payment?.method === "PIX" &&
+                  currentPayment.status === "CREATED"))) ? (
+            <StatusCard
+              icon={<Clock3 className="h-9 w-9 text-amber-700" />}
+              title="Continue com sua conta"
+              tone="warning"
+            >
+              <p>
+                Gere um PIX para continuar com o plano contratado. Seu perfil e
+                histórico serão mantidos.
+              </p>
+              <Button
+                className="mt-5"
+                onClick={() => retryPix(currentStatus !== "WAITING_PAYMENT")}
+                disabled={pixMutation.isPending}
+              >
+                Gerar PIX para continuar
+              </Button>
+            </StatusCard>
+          ) : currentStatus === "NO_PENDING_CHECKOUT" ? (
+            <StatusCard
+              icon={<Clock3 className="h-9 w-9 text-amber-700" />}
+              title="Conta sem contratação pendente"
+              tone="warning"
+            >
+              <p>Não encontramos um contrato para continuar nesta conta.</p>
+              <Button
+                className="mt-5"
+                onClick={() => {
+                  startNewCheckout();
+                  setLoginMode(true);
+                }}
+              >
+                Entrar em outra conta
+              </Button>
+            </StatusCard>
+          ) : currentStatus === "PAID_ACTIVATING" ? (
+            <StatusCard
+              icon={<CheckCircle2 className="h-9 w-9 text-emerald-700" />}
+              title="Pagamento confirmado"
+              tone="success"
+            >
+              {contracted?.currentPeriodStart &&
+              new Date(contracted.currentPeriodStart).getTime() > Date.now() ? (
+                <p>
+                  Seu ciclo pago começa em{" "}
+                  {formatDateTime(contracted.currentPeriodStart)}. Sua conta e
+                  seu histórico estão preservados.
+                </p>
+              ) : (
+                <p>
+                  Estamos concluindo a ativação do acesso. Esta tela será
+                  atualizada; não é necessário pagar novamente.
+                </p>
+              )}
+            </StatusCard>
+          ) : !currentStatus && checkoutStatus.isError ? (
+            <StatusCard
+              icon={<Clock3 className="h-9 w-9 text-amber-700" />}
+              title="Não conseguimos consultar sua conta agora"
+              tone="warning"
+            >
+              <p>
+                Sua sessão foi mantida. Tente consultar novamente em instantes.
+              </p>
+              <Button className="mt-5" onClick={() => checkoutStatus.refetch()}>
+                Consultar novamente
+              </Button>
+            </StatusCard>
           ) : currentStatus === "PAYMENT_EXPIRED" ? (
             <ExpiredCard
-              onRetry={retryPix}
+              onRetry={() => retryPix()}
               onStartNew={startNewCheckout}
               retrying={pixMutation.isPending}
             />
           ) : currentStatus === "PAYMENT_FAILED" ? (
-            <RejectedCard onStartNew={startNewCheckout} />
+            <RejectedCard
+              onRetry={() => retryPix()}
+              onStartNew={startNewCheckout}
+              retrying={pixMutation.isPending}
+            />
           ) : activePaymentMethod === "CREDIT_CARD" ? (
             <CreditCardStatusCard
               loading={creditCardMutation.isPending || securePaymentLoading}
-              payment={creditCardPayment ?? checkoutStatus.data?.payment ?? null}
+              payment={
+                creditCardPayment ?? checkoutStatus.data?.payment ?? null
+              }
               polling={checkoutStatus.isFetching}
               statusLabel={
                 currentStatus
@@ -565,8 +800,12 @@ function PlanSummary({
           </h1>
 
           <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className={`min-w-0 break-words font-black tracking-[-0.04em] ${priceAvailable ? "text-3xl sm:text-4xl" : "text-xl leading-7"}`}>
-              {priceAvailable ? formatPlanPrice(plan.price) : "Oferta indisponível"}
+            <span
+              className={`min-w-0 break-words font-black tracking-[-0.04em] ${priceAvailable ? "text-3xl sm:text-4xl" : "text-xl leading-7"}`}
+            >
+              {priceAvailable
+                ? formatPlanPrice(plan.price)
+                : "Oferta indisponível"}
             </span>
             <span className="text-sm text-zinc-500">{plan.interval}</span>
           </div>
@@ -707,7 +946,10 @@ function RegisterCard({
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5">
             <Label>Plano</Label>
             <div className="break-words text-sm font-bold text-zinc-950">
-              {plan.displayName} · {priceAvailable ? formatPlanPrice(plan.price) : "Oferta indisponível"}
+              {plan.displayName} ·{" "}
+              {priceAvailable
+                ? formatPlanPrice(plan.price)
+                : "Oferta indisponível"}
               {plan.interval}
             </div>
           </div>
@@ -887,7 +1129,9 @@ function FormField({
 
   return (
     <div className="min-w-0">
-      <Label htmlFor={id} className="block leading-5">{label}</Label>
+      <Label htmlFor={id} className="block leading-5">
+        {label}
+      </Label>
       <Input
         id={id}
         aria-invalid={Boolean(error)}
@@ -899,7 +1143,14 @@ function FormField({
         value={value}
         className="mt-1 h-11 min-w-0 lg:h-10 rounded-xl border-zinc-300 bg-white text-base focus-visible:ring-emerald-700 md:text-sm"
       />
-      {error && <p id={`${id}-error`} className="mt-1 text-xs font-semibold text-red-700">{error}</p>}
+      {error && (
+        <p
+          id={`${id}-error`}
+          className="mt-1 text-xs font-semibold text-red-700"
+        >
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -987,7 +1238,9 @@ function PixCard({
                   : "A tela será atualizada automaticamente."}
               </div>
             </div>
-            {polling && <RefreshCw className="h-5 w-5 animate-spin text-emerald-900" />}
+            {polling && (
+              <RefreshCw className="h-5 w-5 animate-spin text-emerald-900" />
+            )}
           </div>
           <Progress value={65} className="mt-4 h-2 bg-emerald-100" />
         </div>
@@ -1090,11 +1343,7 @@ function SavedCheckoutCard({
         >
           Continuar pagamento
         </Button>
-        <Button
-          className="rounded-2xl"
-          variant="outline"
-          onClick={onStartNew}
-        >
+        <Button className="rounded-2xl" variant="outline" onClick={onStartNew}>
           Iniciar novo checkout
         </Button>
       </div>
@@ -1102,7 +1351,13 @@ function SavedCheckoutCard({
   );
 }
 
-function ApprovedCard() {
+function ApprovedCard({
+  onRenew,
+  renewing,
+}: {
+  onRenew: () => void;
+  renewing: boolean;
+}) {
   return (
     <StatusCard
       icon={<CheckCircle2 className="h-9 w-9 text-emerald-700" />}
@@ -1115,6 +1370,12 @@ function ApprovedCard() {
       </p>
       <p className="mt-3">
         Através dela você poderá iniciar suas análises nutricionais.
+      </p>
+      <Button className="mt-5" onClick={onRenew} disabled={renewing}>
+        Gerar PIX para renovar por mais um ciclo
+      </Button>
+      <p className="mt-3">
+        A renovação é manual. Gerar o PIX não efetua débito automático.
       </p>
     </StatusCard>
   );
@@ -1141,7 +1402,11 @@ function ExpiredCard({
         onClick={onRetry}
         disabled={retrying}
       >
-        {retrying ? <Loader2 className="h-4 w-4 animate-spin" /> : "Gerar novo PIX"}
+        {retrying ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : (
+          "Gerar novo PIX"
+        )}
       </Button>
       <Button
         className="ml-0 mt-3 rounded-2xl sm:ml-3 sm:mt-6"
@@ -1154,7 +1419,15 @@ function ExpiredCard({
   );
 }
 
-function RejectedCard({ onStartNew }: { onStartNew: () => void }) {
+function RejectedCard({
+  onStartNew,
+  onRetry,
+  retrying,
+}: {
+  onStartNew: () => void;
+  onRetry: () => void;
+  retrying: boolean;
+}) {
   return (
     <StatusCard
       icon={<XCircle className="h-9 w-9 text-red-700" />}
@@ -1163,10 +1436,14 @@ function RejectedCard({ onStartNew }: { onStartNew: () => void }) {
     >
       <p>Não foi possível aprovar este pagamento.</p>
       <p className="mt-3">
-        Volte aos planos e tente novamente com uma nova tentativa de checkout.
+        Você pode gerar um PIX para a mesma conta, sem repetir o cadastro.
       </p>
-      <Button asChild className="mt-6 rounded-2xl bg-emerald-900 text-white">
-        <Link to="/#pricing">Voltar aos planos</Link>
+      <Button
+        onClick={onRetry}
+        disabled={retrying}
+        className="mt-6 rounded-2xl bg-emerald-900 text-white"
+      >
+        Gerar PIX para esta conta
       </Button>
       <Button
         className="ml-0 mt-3 rounded-2xl sm:ml-3 sm:mt-6"
@@ -1191,13 +1468,13 @@ function SessionExpiredCard({ onRestart }: { onRestart: () => void }) {
         pagamento.
       </p>
       <p className="mt-3">
-        Refaça o cadastro para gerar uma nova tentativa de checkout.
+        Entre novamente na sua conta para consultar o pagamento e continuar.
       </p>
       <Button
         className="mt-6 rounded-2xl bg-emerald-900 text-white hover:bg-emerald-950"
         onClick={onRestart}
       >
-        Voltar ao cadastro
+        Entrar na minha conta
       </Button>
     </StatusCard>
   );
@@ -1361,7 +1638,8 @@ function calculateCpfDigit(base: string): number {
   const total = base
     .split("")
     .reduce(
-      (sum, digit, index) => sum + Number.parseInt(digit, 10) * (factorStart - index),
+      (sum, digit, index) =>
+        sum + Number.parseInt(digit, 10) * (factorStart - index),
       0,
     );
   const remainder = total % 11;
@@ -1405,7 +1683,9 @@ function parseExpiry(value: string): { month: string; year: string } | null {
   const month = Number.parseInt(match[1], 10);
   const rawYear = match[2];
   const year =
-    rawYear.length === 2 ? 2000 + Number.parseInt(rawYear, 10) : Number.parseInt(rawYear, 10);
+    rawYear.length === 2
+      ? 2000 + Number.parseInt(rawYear, 10)
+      : Number.parseInt(rawYear, 10);
 
   if (month < 1 || month > 12) {
     return null;

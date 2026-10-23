@@ -7,12 +7,16 @@ import {
 } from '@nestjs/common';
 import {
   Currency,
+  PaymentMethod,
   PaymentProvider,
   PaymentStatus,
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import type { CanonicalGatewayPayment } from './gateways/payment-gateway.interface';
+import type {
+  CanonicalGatewayPayment,
+  CanonicalPaymentAmountSummary,
+} from './gateways/payment-gateway.interface';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { UpdatePaymentStatusDto } from './dto/update-payment-status.dto';
 
@@ -31,6 +35,28 @@ const paymentWithInvoice = {
 @Injectable()
 export class PaymentsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async findIdempotentForUser(
+    userId: string,
+    key: string,
+    method: PaymentMethod,
+  ) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { idempotencyKey: key },
+      include: paymentWithInvoice,
+    });
+    if (
+      payment &&
+      (payment.invoice.subscription.userId !== userId ||
+        payment.method !== method ||
+        payment.provider !== PaymentProvider.PAGBANK)
+    ) {
+      throw new ConflictException(
+        'Chave de idempotência já utilizada com outros parâmetros',
+      );
+    }
+    return payment;
+  }
 
   async create(data: CreatePaymentDto) {
     const existing = await this.prisma.payment.findUnique({
@@ -179,7 +205,17 @@ export class PaymentsService {
       };
     }
 
-    this.assertStatusTransition(payment.status, PaymentStatus.APPROVED);
+    // A local clock expiry may precede delivery of a verified, timely provider approval.
+    const timelyPixApprovalAfterLocalExpiry =
+      payment.status === PaymentStatus.EXPIRED &&
+      payment.provider === PaymentProvider.PAGBANK &&
+      payment.method === PaymentMethod.PIX &&
+      payment.statusDetail === 'PIX expirado antes de nova cobrança' &&
+      payment.expiresAt !== null &&
+      input.approvedAt <= payment.expiresAt;
+    if (!timelyPixApprovalAfterLocalExpiry) {
+      this.assertStatusTransition(payment.status, PaymentStatus.APPROVED);
+    }
 
     const approvedPayment = await transaction.payment.update({
       where: {
@@ -191,6 +227,7 @@ export class PaymentsService {
         providerPaymentId: input.providerPaymentId,
         statusDetail: input.statusDetail,
         approvedAt: input.approvedAt,
+        failedAt: null,
         cardBrand: input.cardBrand,
         cardLastFour: input.cardLastFour,
       },
@@ -200,6 +237,52 @@ export class PaymentsService {
       payment: approvedPayment,
       changed: true,
     };
+  }
+
+  async recordRefundInTransaction(
+    transaction: Prisma.TransactionClient,
+    input: {
+      paymentId: string;
+      amountSummary: CanonicalPaymentAmountSummary;
+      providerOrderId: string;
+      providerPaymentId: string;
+      approvedAt: Date;
+    },
+  ) {
+    const payment = await transaction.payment.findUniqueOrThrow({
+      where: { id: input.paymentId },
+    });
+    const metadata =
+      typeof payment.metadata === 'object' &&
+      payment.metadata !== null &&
+      !Array.isArray(payment.metadata)
+        ? payment.metadata
+        : {};
+    const previous = metadata.pagbankRefund;
+    const previousAmount =
+      typeof previous === 'object' &&
+      previous !== null &&
+      !Array.isArray(previous) &&
+      typeof previous.refundedInCents === 'number'
+        ? previous.refundedInCents
+        : 0;
+    if (previousAmount >= input.amountSummary.refundedInCents)
+      return { payment, changed: false };
+    const full =
+      input.amountSummary.refundedInCents ===
+        input.amountSummary.totalInCents &&
+      input.amountSummary.paidInCents === input.amountSummary.totalInCents;
+    const updated = await transaction.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: full ? PaymentStatus.REFUNDED : payment.status,
+        providerOrderId: input.providerOrderId,
+        providerPaymentId: input.providerPaymentId,
+        approvedAt: payment.approvedAt ?? input.approvedAt,
+        metadata: { ...metadata, pagbankRefund: { ...input.amountSummary } },
+      },
+    });
+    return { payment: updated, changed: true };
   }
 
   findCurrentByInvoiceId(invoiceId: string) {
@@ -226,29 +309,42 @@ export class PaymentsService {
 
     this.assertStatusTransition(payment.status, data.status);
 
-    return this.prisma.payment.update({
-      where: {
-        id: paymentId,
-      },
-      data: {
-        status: data.status,
-        statusDetail: data.statusDetail,
-        providerOrderId: data.providerOrderId,
-        providerPaymentId: data.providerPaymentId,
-        cardBrand: data.cardBrand,
-        cardLastFour: data.cardLastFour,
-        pixQrCode: data.pixQrCode,
-        pixQrCodeBase64: data.pixQrCodeBase64,
-        pixTicketUrl: data.pixTicketUrl,
-        expiresAt: data.expiresAt ? new Date(data.expiresAt) : undefined,
-        approvedAt:
-          data.status === PaymentStatus.APPROVED
-            ? new Date(data.approvedAt ?? Date.now())
-            : undefined,
-        failedAt: data.failedAt ? new Date(data.failedAt) : undefined,
-      },
-      include: paymentWithInvoice,
-    });
+    try {
+      return await this.prisma.payment.update({
+        where: {
+          id: paymentId,
+          status: payment.status,
+        },
+        data: {
+          status: data.status,
+          statusDetail: data.statusDetail,
+          providerOrderId: data.providerOrderId,
+          providerPaymentId: data.providerPaymentId,
+          cardBrand: data.cardBrand,
+          cardLastFour: data.cardLastFour,
+          pixQrCode: data.pixQrCode,
+          pixQrCodeBase64: data.pixQrCodeBase64,
+          pixTicketUrl: data.pixTicketUrl,
+          expiresAt: data.expiresAt ? new Date(data.expiresAt) : undefined,
+          approvedAt:
+            data.status === PaymentStatus.APPROVED
+              ? new Date(data.approvedAt ?? Date.now())
+              : undefined,
+          failedAt: data.failedAt ? new Date(data.failedAt) : undefined,
+        },
+        include: paymentWithInvoice,
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        throw new ConflictException(
+          'O pagamento foi atualizado. Consulte seu status antes de tentar novamente.',
+        );
+      }
+      throw error;
+    }
   }
 
   private assertStatusTransition(

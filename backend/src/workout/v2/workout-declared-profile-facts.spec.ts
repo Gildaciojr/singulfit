@@ -103,8 +103,16 @@ describe('shared workout declarations', () => {
     const facts = declaredWorkoutProfileFacts(message);
     expect(facts.environment).toBeUndefined();
     expect(facts.equipmentScope).toEqual({ text: '', restricted: false });
-    expect(productiveWorkoutProfileFacts(message).equipment).toBeUndefined();
-    expect(builder.recognizeDeclaredContext(message).equipment).toBeUndefined();
+    // The current self-scoped interpretation ignores the spouse's HOME
+    // declaration; the legacy whole-text parser above remains unresolved.
+    const baseline = workoutEquipmentBaseline('FULL_GYM');
+    expect(productiveWorkoutProfileFacts(message).equipment).toEqual({
+      value: baseline && 'value' in baseline ? baseline.value : undefined,
+      evidence: 'INFERRED',
+    });
+    expect(builder.recognizeDeclaredContext(message).equipment).toEqual(
+      baseline,
+    );
   });
   const builder = new GenerateWorkoutPlanV2InputBuilder(
     {} as CoachProfileSnapshotBuilder,

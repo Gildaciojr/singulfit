@@ -49,7 +49,12 @@ export function useCheckoutStatus({
 
           return getCheckoutStatus(refreshed.tokens.accessToken);
         } catch (refreshError: unknown) {
-          onSessionExpired();
+          if (
+            refreshError instanceof ApiError &&
+            (refreshError.statusCode === 401 || refreshError.statusCode === 403)
+          ) {
+            onSessionExpired();
+          }
           throw refreshError;
         }
       }

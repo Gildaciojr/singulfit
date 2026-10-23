@@ -181,8 +181,11 @@ export class PagBankGateway implements PaymentGateway {
     }
 
     const order = this.parseOrderResponse(payload);
-    const charge =
-      order.charges.find((item) => item.id === resourceId) ?? order.charges[0];
+    const charge = resourceId.startsWith('ORDE')
+      ? order.charges.length === 1
+        ? order.charges[0]
+        : undefined
+      : order.charges.find((item) => item.id === resourceId);
 
     if (!charge) {
       throw new BadGatewayException(
@@ -210,6 +213,15 @@ export class PagBankGateway implements PaymentGateway {
         charge.payment_response?.message ?? charge.payment_response?.code,
       amountInCents: charge.amount.value,
       currency: charge.amount.currency,
+      ...(charge.amount.summary
+        ? {
+            amountSummary: {
+              totalInCents: charge.amount.summary.total,
+              paidInCents: charge.amount.summary.paid,
+              refundedInCents: charge.amount.summary.refunded,
+            },
+          }
+        : {}),
       approvedAt,
     };
   }
@@ -385,9 +397,31 @@ export class PagBankGateway implements PaymentGateway {
       !this.isRecord(payload.amount) ||
       typeof payload.amount.value !== 'number' ||
       !Number.isInteger(payload.amount.value) ||
+      payload.amount.value <= 0 ||
       typeof payload.amount.currency !== 'string'
     ) {
       throw new BadGatewayException('Cobrança inválida retornada pelo PagBank');
+    }
+
+    const summary = payload.amount.summary;
+    if (
+      summary !== undefined &&
+      (!this.isRecord(summary) ||
+        typeof summary.total !== 'number' ||
+        !Number.isSafeInteger(summary.total) ||
+        typeof summary.paid !== 'number' ||
+        !Number.isSafeInteger(summary.paid) ||
+        typeof summary.refunded !== 'number' ||
+        !Number.isSafeInteger(summary.refunded) ||
+        summary.total !== payload.amount.value ||
+        summary.paid < 0 ||
+        summary.paid > summary.total ||
+        summary.refunded < 0 ||
+        summary.refunded > summary.paid)
+    ) {
+      throw new BadGatewayException(
+        'Resumo financeiro inválido retornado pelo PagBank',
+      );
     }
 
     const paymentResponse = this.isRecord(payload.payment_response)
@@ -415,6 +449,15 @@ export class PagBankGateway implements PaymentGateway {
       amount: {
         value: payload.amount.value,
         currency: payload.amount.currency,
+        ...(this.isRecord(summary)
+          ? {
+              summary: {
+                total: summary.total as number,
+                paid: summary.paid as number,
+                refunded: summary.refunded as number,
+              },
+            }
+          : {}),
       },
       payment_response: paymentResponse,
       payment_method: paymentMethod,

@@ -73,6 +73,7 @@ export interface PagBankCharge {
   amount: {
     value: number;
     currency: string;
+    summary?: { total: number; paid: number; refunded: number };
   };
   payment_response?: {
     code?: string;

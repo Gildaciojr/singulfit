@@ -46,8 +46,38 @@ export class PixPaymentsService {
     userId: string,
     data: CreatePixPaymentDto,
   ): Promise<PixPaymentResponseDto> {
-    const { subscription, invoice } =
-      await this.billingService.getOrCreateInitialInvoice(userId);
+    const previous = await this.paymentsService.findIdempotentForUser(
+      userId,
+      data.idempotencyKey,
+      PaymentMethod.PIX,
+    );
+    if (
+      previous &&
+      (previous.status === PaymentStatus.APPROVED ||
+        (PixPaymentsService.ACTIVE_PAYMENT_STATUSES.has(previous.status) &&
+          !this.isExpiredActivePayment(previous)))
+    ) {
+      if (
+        previous.providerPaymentId &&
+        previous.pixQrCode &&
+        previous.pixTicketUrl &&
+        previous.expiresAt
+      ) {
+        return this.toResponse(previous);
+      }
+    }
+    if (
+      previous &&
+      (PixPaymentsService.RETRYABLE_PAYMENT_STATUSES.has(previous.status) ||
+        this.isExpiredActivePayment(previous))
+    ) {
+      throw new ConflictException(
+        'Esta tentativa terminou. Solicite um novo PIX.',
+      );
+    }
+    const { subscription, invoice } = await (data.renewal === true
+      ? this.billingService.getOrCreatePayableInvoice(userId)
+      : this.billingService.getOrCreateInitialInvoice(userId));
     const customer = this.buildCustomer(subscription.user);
     const currentPayment = await this.paymentsService.findCurrentByInvoiceId(
       invoice.id,
@@ -61,7 +91,9 @@ export class PixPaymentsService {
     }
 
     const requestedExpiration =
-      currentPayment?.expiresAt ??
+      (currentPayment?.idempotencyKey === data.idempotencyKey
+        ? currentPayment.expiresAt
+        : null) ??
       new Date(
         Date.now() + PixPaymentsService.PIX_EXPIRATION_MINUTES * 60 * 1000,
       );
@@ -74,6 +106,10 @@ export class PixPaymentsService {
       idempotencyKey: data.idempotencyKey,
       expiresAt: requestedExpiration.toISOString(),
     });
+
+    if (this.isExpiredActivePayment(payment)) {
+      throw new ConflictException('Este PIX expirou. Solicite um novo PIX.');
+    }
 
     if (
       payment.status === PaymentStatus.PENDING &&

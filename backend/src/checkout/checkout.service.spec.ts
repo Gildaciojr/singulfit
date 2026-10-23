@@ -37,6 +37,7 @@ describe('CheckoutService', () => {
       subscription: {
         findMany: jest.fn().mockResolvedValue(subscriptions),
       },
+      invoice: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new CheckoutService(prisma as unknown as PrismaService);
 
@@ -69,6 +70,7 @@ describe('CheckoutService', () => {
               ? [
                   {
                     id: 'payment-id',
+                    idempotencyKey: 'checkout-synthetic-key',
                     provider: PaymentProvider.PAGBANK,
                     method: PaymentMethod.PIX,
                     status: input.paymentStatus,
@@ -104,8 +106,8 @@ describe('CheckoutService', () => {
         input.status === SubscriptionStatus.ACTIVE
           ? new Date('2026-06-17T11:00:00.000Z')
           : null,
-      currentPeriodStart: null,
-      currentPeriodEnd: null,
+      currentPeriodStart: createdAt,
+      currentPeriodEnd: new Date('2026-07-17T10:00:00.000Z'),
       gracePeriodEnd: null,
       createdAt,
       updatedAt: createdAt,
@@ -131,6 +133,86 @@ describe('CheckoutService', () => {
       invoice: null,
       payment: null,
     });
+  });
+
+  it('does not claim access after the period ended before lifecycle reconciliation', async () => {
+    const record = {
+      ...subscription({ status: SubscriptionStatus.ACTIVE }),
+      currentPeriodEnd: now,
+    };
+    await expect(
+      subject([record]).service.getStatus('user-id'),
+    ).resolves.toMatchObject({ checkoutStatus: CheckoutStatus.EXPIRED });
+  });
+
+  it('shows expired rather than activating forever after all paid coverage is refunded', async () => {
+    const record = {
+      ...subscription({ status: SubscriptionStatus.ACTIVE }),
+      activationInvoiceId: 'refunded-cycle',
+    };
+    await expect(
+      subject([record]).service.getStatus('user-id'),
+    ).resolves.toMatchObject({
+      checkoutStatus: CheckoutStatus.EXPIRED,
+    });
+  });
+
+  it('keeps a prepaid future cycle visible with its start date without claiming current access', async () => {
+    const record = {
+      ...subscription({ status: SubscriptionStatus.ACTIVE }),
+      activationInvoiceId: 'refunded-cycle',
+      plan: {
+        ...subscription({ status: SubscriptionStatus.ACTIVE }).plan,
+        billingIntervalCount: 1,
+      },
+    };
+    const setup = subject([record]);
+    const start = new Date('2026-07-17T10:00:00Z');
+    setup.prisma.invoice.findMany.mockResolvedValue([
+      {
+        id: 'prepaid-cycle',
+        cycleNumber: 2,
+        periodStart: start,
+        periodEnd: new Date('2026-08-17T10:00:00Z'),
+        paidAt: now,
+      },
+    ]);
+    await expect(setup.service.getStatus('user-id')).resolves.toMatchObject({
+      checkoutStatus: CheckoutStatus.PAID_ACTIVATING,
+      subscription: { currentPeriodStart: start.toISOString() },
+    });
+  });
+
+  it.each([
+    SubscriptionStatus.ACTIVE,
+    SubscriptionStatus.EXPIRED,
+    SubscriptionStatus.PAST_DUE,
+  ])(
+    'shows the payable renewal PIX for %s instead of hiding it behind subscription status',
+    async (status) => {
+      const record = subscription({
+        status,
+        paymentStatus: PaymentStatus.PENDING,
+        paymentExpiresAt: new Date(now.getTime() + 60_000),
+      });
+      await expect(
+        subject([record]).service.getStatus('user-id'),
+      ).resolves.toMatchObject({
+        checkoutStatus: CheckoutStatus.WAITING_PAYMENT,
+        subscription: { status },
+      });
+    },
+  );
+
+  it('does not show an old paid invoice as a new activation after expiry', async () => {
+    const record = subscription({
+      status: SubscriptionStatus.EXPIRED,
+      invoiceStatus: InvoiceStatus.PAID,
+      paymentStatus: PaymentStatus.APPROVED,
+    });
+    await expect(
+      subject([record]).service.getStatus('user-id'),
+    ).resolves.toMatchObject({ checkoutStatus: CheckoutStatus.EXPIRED });
   });
 
   it.each([

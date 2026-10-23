@@ -4,6 +4,32 @@ import { BillingService } from './billing.service';
 import { InvoicesService } from './invoices.service';
 
 describe('BillingService subscription cycles', () => {
+  it('does not turn an automatically prepared renewal invoice into an initial checkout charge', async () => {
+    const subscription = {
+      id: 'subscription-id',
+      status: SubscriptionStatus.ACTIVE,
+      plan: { isActive: true },
+    };
+    const prisma = {
+      subscription: { findFirst: jest.fn().mockResolvedValue(subscription) },
+      invoice: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({
+            id: 'open-renewal',
+            status: InvoiceStatus.OPEN,
+          }),
+      },
+    };
+    const service = new BillingService(
+      prisma as unknown as PrismaService,
+      {} as InvoicesService,
+    );
+    await expect(service.getOrCreateInitialInvoice('user-id')).rejects.toThrow(
+      'renovação autorizada',
+    );
+    expect(prisma.invoice.findFirst).not.toHaveBeenCalled();
+  });
   it('reuses the current open renewal invoice', async () => {
     const subscription = {
       id: 'subscription-id',

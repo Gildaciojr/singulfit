@@ -62,6 +62,7 @@ describe('CreditCardPaymentsService', () => {
       approvedAt,
     };
     const paymentsService = {
+      findIdempotentForUser: jest.fn().mockResolvedValue(null),
       findCurrentByInvoiceId: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue(createdPayment),
       findById: jest.fn().mockResolvedValue(approvedPayment),
@@ -163,6 +164,7 @@ describe('CreditCardPaymentsService', () => {
       }),
     };
     const paymentsService = {
+      findIdempotentForUser: jest.fn().mockResolvedValue(null),
       findCurrentByInvoiceId: jest.fn().mockResolvedValue({
         id: 'current-payment-id',
         idempotencyKey: 'another-idempotency-key',

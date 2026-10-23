@@ -1,4 +1,6 @@
 import {
+  IsBoolean,
+  IsOptional,
   IsInt,
   IsString,
   Matches,
@@ -9,6 +11,10 @@ import {
 } from 'class-validator';
 
 export class CreateCreditCardPaymentDto {
+  @IsOptional()
+  @IsBoolean()
+  renewal?: boolean;
+
   @IsString()
   @MinLength(64)
   @MaxLength(4096)
