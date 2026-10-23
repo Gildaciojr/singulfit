@@ -101,7 +101,29 @@ Médio (B6/UX, dono Codex): a mensagem terminal de falha da geração ("Tente no
 
 Baixo: `workoutDraftActivitySeconds` conta 0 s para exercícios em repetições, porque não há cadência inventada. O orçamento de tempo do rascunho só limita a parte cronometrada. Isso é por desenho, e o estimador A3 cobre a incerteza.
 
+## A3 — montagem do treino, dose, duração e apresentação (revisado em 23/10)
+
+### M5 — Risco de mais falhas terminais com `PRESERVE_AUTHORED_V1` (medir na bateria real)
+Nas operações novas, séries > 1 dentro de ROUNDS/FOR_TIME/INTERVAL deixaram de ser normalizadas em silêncio. Agora elas viram `CIRCUIT_DOSE_IS_PER_ROUND` e **todos** os achados seguintes entram na mesma lista, inclusive os não reparáveis. Se houver um único achado não reparável junto (por exemplo, um de segurança), não há reparo e o resultado vai para o fallback ou para falha terminal.
+
+O desenho está correto: não esconde intensidade inadequada. O efeito colateral provável é uma taxa maior de falha no pedido de academia/CrossFit com circuito, justamente o incidente ao vivo. **Dono: Codex (A5).** A bateria com o provedor real precisa reportar, por modalidade, a taxa de `CIRCUIT_DOSE_IS_PER_ROUND` e quantas vezes ela aparece junto de achado não reparável.
+
+### M6 — A carga herdada (H5) fica visível para o cliente
+O formatter passou a exibir `prescription.load` e `enduranceMetrics` em linha própria. Somado ao H5, o substituto aparece no WhatsApp com a carga do exercício antigo. Corrigir o H5 resolve os dois.
+
+### Textos para o cliente (B6, dono Codex)
+- `pare com ~2 de sobra` (RIR) é ambíguo. Sugestão: "pare quando ainda conseguiria fazer umas 2 repetições".
+- `(confirme a recuperação antes de executar)` e `(confirme trabalho e recuperação antes de executar)` passam ao cliente uma incerteza interna. Ele não tem a quem confirmar. Melhor: o coach pergunta, ou usa um valor seguro autoral.
+
+Sem achado: o estimador de duração passou a contar execução por lado e o mínimo de sustentações de mobilidade, sem inventar cadência. As orientações de reparo trazem observado, máximo e segundos por atividade, sem texto do cliente.
+
+## Frontend do checkout (A4, revisado em 23/10)
+
+### M7 — Não existe recuperação de senha
+O novo caminho "Entre na sua conta" é a única forma de retomar a compra e renovar fora da sessão temporária do checkout. Não há "esqueci a senha" nem no backend nem no frontend. Quem esqueceu a senha não consegue renovar e tende a criar outra conta, o que o A4 queria evitar. O critério do plano diz: "Verificar entrada e recuperação da conta que a experiência comercial promete". **Dono: Codex (A4).** Mínimo para o lançamento: link de redefinição por e-mail, ou orientação clara de atendimento no próprio formulário.
+
+Sem achado: os textos de renovação dizem "A renovação é manual. Gerar o PIX não efetua débito automático"; o pagamento confirmado com início futuro informa a data e diz "não é necessário pagar novamente"; uma falha de consulta mantém a sessão.
+
 ## Ainda não revisado (próxima etapa do B5)
-- Restante do A3 em profundidade: compiler, dose `PRESERVE_AUTHORED_V1`, mutação localizada, estimador de duração.
 - Workers: `base-outbox-worker.ts` não mudou desde a rodada 1.
-- Frontend `Checkout.tsx` por inteiro.
+- `Checkout.tsx`: só o fluxo e os textos foram revisados, não o layout em celular. Isso fica para o B6, junto com a aceitação da experiência como cliente.
