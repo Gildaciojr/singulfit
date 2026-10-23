@@ -548,6 +548,13 @@ export class CoachProfileMutationService {
           ),
         });
         await this.updateCanonicalPreferences(transaction, command, serialized);
+        await this.resetExperienceOnModalityChange(
+          transaction,
+          command,
+          current,
+          serialized,
+          referenceDate,
+        );
         await this.audit(transaction, command, created.id, 'MUTATION_APPLIED');
         const requiresConfirmation =
           command.status === CoachProfileValueStatus.ANSWERED_UNCONFIRMED;
@@ -909,6 +916,83 @@ export class CoachProfileMutationService {
         },
       });
     }
+  }
+
+  /**
+   * A3/B1 (23/10): a training level is evidence for the modality in which it
+   * was declared. When the customer switches to a different modality (e.g. the
+   * generic-request question answered with "crossfit" after a gym profile),
+   * the old level is retired so the new modality's level is asked instead of
+   * being inherited ("avançado na academia" is not "avançado no CrossFit").
+   * History is kept (inactive record + audit); nothing else changes.
+   */
+  private async resetExperienceOnModalityChange(
+    transaction: Prisma.TransactionClient,
+    command: CoachProfileMutationCommand,
+    previous: {
+      readonly textValue: string | null;
+      readonly status: CoachProfileValueStatus;
+    } | null,
+    serialized: SerializedValue,
+    referenceDate: Date,
+  ): Promise<void> {
+    if (
+      command.field !== CoachProfileAcquisitionField.TRAINING_MODALITY ||
+      command.action !== 'SET' ||
+      !previous?.textValue ||
+      !serialized.textValue ||
+      previous.textValue === serialized.textValue ||
+      !(
+        [
+          CoachProfileValueStatus.CONFIRMED,
+          CoachProfileValueStatus.INFERRED,
+          CoachProfileValueStatus.ANSWERED_UNCONFIRMED,
+        ] as CoachProfileValueStatus[]
+      ).includes(previous.status)
+    )
+      return;
+    const lockKey =
+      'profile-acquisition:' +
+      command.userId +
+      ':' +
+      CoachProfileAcquisitionField.TRAINING_EXPERIENCE;
+    await transaction.$queryRaw`
+      WITH advisory_lock AS (
+        SELECT pg_advisory_xact_lock(hashtext(${lockKey}))
+      )
+      SELECT true AS "locked"
+      FROM advisory_lock
+    `;
+    const experience = await transaction.coachProfileFieldValue.findFirst({
+      where: {
+        userId: command.userId,
+        field: CoachProfileAcquisitionField.TRAINING_EXPERIENCE,
+        isActive: true,
+      },
+      orderBy: [{ referenceDate: 'desc' }, { id: 'desc' }],
+    });
+    if (!experience) return;
+    await transaction.coachProfileFieldValue.update({
+      where: { id: experience.id },
+      data: { isActive: false, invalidatedAt: referenceDate },
+    });
+    await transaction.auditLog.create({
+      data: {
+        userId: command.userId,
+        action: 'COACH_PROFILE_FIELD_MUTATION',
+        entityType: 'COACH_PROFILE_FIELD_VALUE',
+        entityId: experience.id,
+        metadata: {
+          field: CoachProfileAcquisitionField.TRAINING_EXPERIENCE,
+          result: 'EXPERIENCE_SCOPE_RESET_ON_MODALITY_CHANGE',
+          previousModality: previous.textValue,
+          modality: serialized.textValue,
+          operation: createHash('sha256')
+            .update(command.operationKey)
+            .digest('hex'),
+        },
+      },
+    });
   }
 
   private async audit(
