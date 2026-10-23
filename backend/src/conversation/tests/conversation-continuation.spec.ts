@@ -858,13 +858,14 @@ describe('Canonical conversation continuation', () => {
       );
     },
   );
-  it.each(['TODAY', 'TOMORROW', 'FRIDAY', 'NEXT', 'WHOLE_PLAN'] as const)(
+  it.each(['TODAY', 'YESTERDAY', 'TOMORROW', 'FRIDAY', 'NEXT', 'WHOLE_PLAN'] as const)(
     'dispatches %s to the owned canonical reader with inbound time',
     async (day) => {
       const s = subject('WORKOUT_DAY_QUERY', { action: 'WORKOUT_QUERY', day });
       const result = await s.service.resolve('user', 'message');
       const request = {
         TODAY: 'hoje',
+        YESTERDAY: 'ontem',
         TOMORROW: 'amanhã',
         FRIDAY: 'sexta-feira',
         NEXT: 'qual meu próximo treino',
@@ -882,6 +883,24 @@ describe('Canonical conversation continuation', () => {
       expect(result?.next?.kind).toBe('WORKOUT_DAY_QUERY');
     },
   );
+  it('reads yesterday without recording a completed workout (B3/A3)', async () => {
+    const s = subject('WORKOUT_DAY_QUERY', {
+      action: 'WORKOUT_QUERY',
+      day: 'YESTERDAY',
+    });
+    const result = await s.service.resolve('user', 'message');
+    expect(result).toMatchObject({
+      domain: 'WORKOUT',
+      outcome: 'UNKNOWN',
+      evidence: { day: 'YESTERDAY' },
+    });
+    expect(s.workout.presentCanonicalDay).toHaveBeenCalledWith(
+      'user',
+      'ontem',
+      at,
+      undefined,
+    );
+  });
   it('does not invent a day for unresolved follow-up', async () => {
     const s = subject(null, { action: 'UNRESOLVED' });
     expect((await s.service.resolve('user', 'message'))?.outcome).toBe(

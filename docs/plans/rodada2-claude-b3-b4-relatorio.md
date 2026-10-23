@@ -108,3 +108,9 @@ Termos de Uso:
 - O trace não segue WorkoutPlanV2 / programa semanal assíncrono além do vínculo ai_job → plano. Notificações de áudio só são achadas pelo `audioSourceMessageId`.
 - O frontend pode não ter rótulo para `REQUESTED_REPLY` no admin. A regra fica oculta para o usuário.
 - A falha ao vivo de geração de academia (V15 cooldown / V12 INVALID_PARAMETER) segue com o Codex (A3).
+
+## Adendo (23/10, tarde) — contrato A3/B3 "treino de ontem"
+- `conversation-continuation-semantics.service.ts`: `YESTERDAY` entra no enum de dias do `WORKOUT_QUERY`; o prompt explica que é o treino de ontem (nunca hoje nem o mesmo dia da próxima semana) e que a consulta não registra treino realizado.
+- `conversation-continuation.service.ts`: `DAY_REQUEST.YESTERDAY = 'ontem'`, encaminhado ao reader canônico do A3, que resolve a data civil anterior no fuso do cliente. A resposta é só leitura (`outcome: UNKNOWN`), sem registro de conclusão.
+- O caminho determinístico já repassa a frase inteira ao reader ("qual foi meu treino de ontem?" → leitura). O corpus ganhou 3 casos: 2 leituras de ontem e "fiz o treino de ontem", que é relato e não tem efeito de plano.
+- Testes: `conversation-continuation.spec` + corpus, 389 ✔; `a3-calendar-reading.spec` ✔; tsc dos arquivos ✔.

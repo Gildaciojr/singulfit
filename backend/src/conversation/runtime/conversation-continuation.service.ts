@@ -37,6 +37,9 @@ import {
 
 const DAY_REQUEST: Readonly<Record<string, string>> = {
   TODAY: 'hoje',
+  // The canonical reader resolves "ontem" to the previous civil date in the
+  // customer's timezone (A3); it is a read, never a completion record.
+  YESTERDAY: 'ontem',
   TOMORROW: 'amanhã',
   MONDAY: 'segunda-feira',
   TUESDAY: 'terça-feira',

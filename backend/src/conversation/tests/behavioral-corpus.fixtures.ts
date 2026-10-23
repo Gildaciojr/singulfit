@@ -149,6 +149,8 @@ export const EFFECT_CORPUS: readonly EffectCase[] = [
     'qual é o meu treino?',
     'cadê a ficha?',
     'me manda o treino de amanhã',
+    'qual foi meu treino de ontem?',
+    'me mostra o treino de ontem',
   ]),
   ...c('workout-update-varied', 'UPDATE_WORKOUT', [
     'tira o supino da ficha',
@@ -160,6 +162,7 @@ export const EFFECT_CORPUS: readonly EffectCase[] = [
   ]),
   ...c('report-or-narrative', 'NO_PLAN_EFFECT', [
     'fiz o treino hoje',
+    'fiz o treino de ontem',
     'terminei o treino de perna',
     'montei meu treino ontem com meu personal',
     'troquei o supino porque doía o ombro',
