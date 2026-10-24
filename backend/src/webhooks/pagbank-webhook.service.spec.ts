@@ -76,6 +76,7 @@ describe('PagBankWebhookService', () => {
       $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
     };
     const prisma = {
+      payment: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(
         (operation: (client: typeof transaction) => unknown) =>
           operation(transaction),
@@ -104,6 +105,7 @@ describe('PagBankWebhookService', () => {
       getPayment,
       eventBus,
       transaction,
+      prisma,
     };
   }
 
@@ -172,6 +174,46 @@ describe('PagBankWebhookService', () => {
     expect(subject.webhookEventsService.markIgnored).toHaveBeenCalledWith(
       'webhook-event-id',
     );
+  });
+
+  it('uses the local charge binding when processing an order notification', async () => {
+    const s = createSubject();
+    s.webhookEventsService.findById.mockResolvedValue({
+      id: 'webhook-event-id',
+      resourceId: 'ORDE_TEST',
+      status: WebhookStatus.RECEIVED,
+    });
+    s.prisma.payment.findMany.mockResolvedValue([
+      { providerPaymentId: 'CHAR_BOUND' },
+    ]);
+    await s.service.processQueuedEvent('webhook-event-id');
+    expect(s.getPayment).toHaveBeenCalledWith('ORDE_TEST', 'CHAR_BOUND');
+    expect(s.prisma.payment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { provider: 'PAGBANK', providerOrderId: 'ORDE_TEST' },
+      }),
+    );
+  });
+
+  it('keeps locally ambiguous orders failed and visible instead of guessing a payment', async () => {
+    const s = createSubject();
+    s.webhookEventsService.findById.mockResolvedValue({
+      id: 'webhook-event-id',
+      resourceId: 'ORDE_TEST',
+      status: WebhookStatus.RECEIVED,
+    });
+    s.prisma.payment.findMany.mockResolvedValue([
+      { providerPaymentId: 'CHAR_A' },
+      { providerPaymentId: 'CHAR_B' },
+    ]);
+    await expect(
+      s.service.processQueuedEvent('webhook-event-id'),
+    ).rejects.toThrow('PAGBANK_LOCAL_CHARGE_AMBIGUOUS');
+    expect(s.getPayment).not.toHaveBeenCalled();
+    expect(
+      s.webhookProcessorService.processPagBankPayment,
+    ).not.toHaveBeenCalled();
+    expect(s.webhookEventsService.markFailed).toHaveBeenCalled();
   });
 
   it('rejects an invalid event before persistence', async () => {

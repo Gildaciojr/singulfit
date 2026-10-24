@@ -147,7 +147,10 @@ export class PagBankGateway implements PaymentGateway {
     };
   }
 
-  async getPayment(resourceId: string): Promise<CanonicalGatewayPayment> {
+  async getPayment(
+    resourceId: string,
+    expectedChargeId?: string,
+  ): Promise<CanonicalGatewayPayment> {
     if (!/^[A-Za-z0-9_-]{3,255}$/.test(resourceId)) {
       throw new BadGatewayException('Identificador PagBank inválido');
     }
@@ -181,15 +184,22 @@ export class PagBankGateway implements PaymentGateway {
     }
 
     const order = this.parseOrderResponse(payload);
-    const charge = resourceId.startsWith('ORDE')
-      ? order.charges.length === 1
-        ? order.charges[0]
-        : undefined
-      : order.charges.find((item) => item.id === resourceId);
+    if (resourceId.startsWith('ORDE') && order.id !== resourceId) {
+      throw new BadGatewayException(
+        'PAGBANK_ORDER_ID_MISMATCH: pedido consultado divergente',
+      );
+    }
+    const selectedId =
+      expectedChargeId ??
+      (resourceId.startsWith('ORDE') ? undefined : resourceId);
+    const matching = selectedId
+      ? order.charges.filter((item) => item.id === selectedId)
+      : order.charges;
+    const charge = matching.length === 1 ? matching[0] : undefined;
 
     if (!charge) {
       throw new BadGatewayException(
-        'PagBank não retornou a cobrança consultada',
+        'PAGBANK_CHARGE_AMBIGUOUS_OR_MISSING: PagBank não retornou a cobrança consultada de forma inequívoca',
       );
     }
 

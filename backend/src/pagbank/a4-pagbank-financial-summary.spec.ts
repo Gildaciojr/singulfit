@@ -75,4 +75,21 @@ describe('A4 PagBank canonical refund evidence (synthetic HTTP only)', () => {
       ]).gateway.getPayment('ORDE_TEST'),
     ).rejects.toThrow('não retornou a cobrança consultada');
   });
+  it('selects the known local charge even when it is not the first charge in an order', async () => {
+    const { gateway } = subject(undefined, 'PAID', [
+      { ...charge, id: 'CHAR_OTHER', status: 'DECLINED' },
+      charge,
+    ]);
+    await expect(
+      gateway.getPayment('ORDE_TEST', 'CHAR_TEST'),
+    ).resolves.toMatchObject({
+      providerPaymentId: 'CHAR_TEST',
+      status: 'APPROVED',
+    });
+  });
+  it('never substitutes another paid charge for a missing local charge', async () => {
+    await expect(
+      subject(undefined).gateway.getPayment('ORDE_TEST', 'CHAR_MISSING'),
+    ).rejects.toThrow('PAGBANK_CHARGE_AMBIGUOUS_OR_MISSING');
+  });
 });

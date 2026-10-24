@@ -9,6 +9,7 @@ import { AuditService } from '../observability/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionAccessService } from '../subscriptions/subscription-access.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+import { fundedActivationCycle } from '../subscriptions/subscription-activation-cycle.policy';
 import type {
   CanonicalGatewayPayment,
   PaymentGateway,
@@ -699,6 +700,164 @@ const databaseUrl = process.env.SINGULFIT_A4_DATABASE_URL;
         (await db.payment.findUniqueOrThrow({ where: { id: paymentId } }))
           .status,
       ).toBe('APPROVED');
+    });
+
+    it('revalidates the specific activation cycle after a future renewal is refunded', async () => {
+      await settlement.settlePagBankPayment(canonical);
+      const renewal = await billing.getOrCreatePayableInvoice(userId);
+      const renewalPayment = await payments.create({
+        invoiceId: renewal.invoice.id,
+        amount: '29.90',
+        provider: PaymentProvider.PAGBANK,
+        method: 'PIX',
+        idempotencyKey: `a5-${randomUUID()}`,
+      });
+      const confirmation = {
+        ...canonical,
+        externalReference: renewalPayment.externalReference,
+        providerOrderId: `ORDE_${randomUUID()}`,
+        providerPaymentId: `CHAR_${randomUUID()}`,
+      };
+      await settlement.settlePagBankPayment(confirmation);
+      const reference = {
+        subscriptionId,
+        invoiceId: renewal.invoice.id,
+        paymentId: renewalPayment.id,
+        cycleNumber: 2,
+      };
+      expect(
+        await fundedActivationCycle(
+          db as unknown as PrismaService,
+          userId,
+          reference,
+        ),
+      ).not.toBeNull();
+      await settlement.settlePagBankPayment({
+        ...confirmation,
+        status: 'CANCELED',
+        amountSummary: {
+          totalInCents: 2990,
+          paidInCents: 2990,
+          refundedInCents: 2990,
+        },
+      });
+      // Another valid current cycle must not make the refunded event eligible.
+      expect(
+        await fundedActivationCycle(
+          db as unknown as PrismaService,
+          userId,
+          reference,
+        ),
+      ).toBeNull();
+      expect(
+        await fundedActivationCycle(db as unknown as PrismaService, userId, {
+          subscriptionId,
+          invoiceId,
+          paymentId,
+          cycleNumber: 1,
+        }),
+      ).toMatchObject({ currentAccess: true });
+    });
+
+    it('keeps a future paid cycle informational after the current cycle is refunded', async () => {
+      await settlement.settlePagBankPayment(canonical);
+      const renewal = await billing.getOrCreatePayableInvoice(userId);
+      const payment = await payments.create({
+        invoiceId: renewal.invoice.id,
+        amount: '29.90',
+        provider: PaymentProvider.PAGBANK,
+        method: 'PIX',
+        idempotencyKey: `a5-${randomUUID()}`,
+      });
+      await settlement.settlePagBankPayment({
+        ...canonical,
+        externalReference: payment.externalReference,
+        providerOrderId: `ORDE_${randomUUID()}`,
+        providerPaymentId: `CHAR_${randomUUID()}`,
+      });
+      await settlement.settlePagBankPayment({
+        ...canonical,
+        status: 'CANCELED',
+        amountSummary: {
+          totalInCents: 2990,
+          paidInCents: 2990,
+          refundedInCents: 2990,
+        },
+      });
+      const reference = {
+        subscriptionId,
+        invoiceId: renewal.invoice.id,
+        paymentId: payment.id,
+        cycleNumber: 2,
+      };
+      expect(
+        await fundedActivationCycle(
+          db as unknown as PrismaService,
+          userId,
+          reference,
+        ),
+      ).toMatchObject({
+        currentAccess: false,
+        startsAt: renewal.invoice.periodStart,
+      });
+      await expect(
+        new SubscriptionAccessService(
+          db as unknown as PrismaService,
+        ).requireAccess(userId),
+      ).rejects.toThrow();
+      await db.subscription.update({
+        where: { id: subscriptionId },
+        data: { status: 'CANCELED' },
+      });
+      expect(
+        await fundedActivationCycle(
+          db as unknown as PrismaService,
+          userId,
+          reference,
+        ),
+      ).toBeNull();
+    });
+
+    it('audits a timely old PIX paid in addition to a card without applying a second activation', async () => {
+      const expiry = new Date(at.getTime() + 60_000);
+      await payments.updateStatus(paymentId, {
+        status: 'EXPIRED',
+        statusDetail: 'PIX expirado antes de nova cobrança',
+        expiresAt: expiry.toISOString(),
+      });
+      const card = await payments.create({
+        invoiceId,
+        amount: '29.90',
+        provider: PaymentProvider.PAGBANK,
+        method: 'CREDIT_CARD',
+        idempotencyKey: `a5-card-${randomUUID()}`,
+      });
+      await settlement.settlePagBankPayment({
+        ...canonical,
+        externalReference: card.externalReference,
+        providerOrderId: `ORDE_${randomUUID()}`,
+        providerPaymentId: `CHAR_${randomUUID()}`,
+      });
+      const before = await db.subscription.findUniqueOrThrow({
+        where: { id: subscriptionId },
+      });
+      await settlement.settlePagBankPayment(canonical);
+      await settlement.settlePagBankPayment(canonical);
+      expect(
+        await db.payment.count({ where: { invoiceId, status: 'APPROVED' } }),
+      ).toBe(2);
+      expect(
+        await db.auditLog.count({
+          where: { userId, action: 'DUPLICATE_PAYMENT_REQUIRES_REFUND' },
+        }),
+      ).toBe(1);
+      expect(
+        (
+          await db.subscription.findUniqueOrThrow({
+            where: { id: subscriptionId },
+          })
+        ).version,
+      ).toBe(before.version);
     });
 
     it('preserves the same contract and original start when a later cycle is paid exactly once', async () => {

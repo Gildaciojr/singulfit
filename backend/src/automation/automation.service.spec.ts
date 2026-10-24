@@ -106,6 +106,10 @@ describe('AutomationService', () => {
       automationRule: rule,
     };
     const transaction = {
+      invoice: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       message: { findFirst: jest.fn().mockResolvedValue({ id: 'source-id' }) },
       $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       conversation: {
@@ -796,6 +800,54 @@ describe('AutomationService', () => {
     );
   });
 
+  it.each([false, true])(
+    'revalidates the activation cycle at actual dispatch; funded=%s',
+    async (funded) => {
+      const s = createSubject({ subscriptionLifecycleNotice: true });
+      const at = new Date('2026-06-10T13:00:00Z');
+      Object.assign(s.scheduledMessage.context, {
+        noticeKey: 'activated:subscription-id:cycle-2',
+        activationCycle: {
+          subscriptionId: 'subscription-id',
+          invoiceId: 'invoice-id',
+          paymentId: 'payment-id',
+          cycleNumber: 2,
+        },
+      });
+      s.transaction.invoice.findUnique.mockResolvedValue({
+        subscriptionId: 'subscription-id',
+        cycleNumber: 2,
+        status: 'PAID',
+        subscription: {
+          user: { isActive: true },
+          currentPeriodEnd: new Date('2026-07-01T00:00:00Z'),
+          userId: 'user-id',
+          status: 'ACTIVE',
+          endedAt: null,
+          plan: { isActive: true, billingIntervalCount: 1 },
+        },
+        payments: [
+          { id: 'payment-id', status: funded ? 'APPROVED' : 'REFUNDED' },
+        ],
+      });
+      s.transaction.invoice.findMany.mockResolvedValue([
+        {
+          id: 'invoice-id',
+          cycleNumber: 2,
+          periodStart: new Date('2026-06-01Z'),
+          periodEnd: new Date('2026-07-01Z'),
+          paidAt: new Date('2026-06-01Z'),
+        },
+      ]);
+      await expect(
+        s.service.sendScheduledMessage('scheduled-id', at),
+      ).resolves.toEqual(
+        expect.objectContaining({ status: funded ? 'SENT' : 'CANCELED' }),
+      );
+      expect(s.evolutionGateway.sendText).toHaveBeenCalledTimes(funded ? 1 : 0);
+    },
+  );
+
   it.each([
     ['sends', { id: 'audio-message-id' }, ScheduledMessageStatus.SENT, 1],
     ['cancels', null, ScheduledMessageStatus.CANCELED, 0],
@@ -936,7 +988,12 @@ describe('AutomationService', () => {
   // B2 (22/10): notices tied to a customer turn are requested replies.
   it.each([
     ['sends', { id: 'source-id' }, ScheduledMessageStatus.SENT, 1],
-    ['cancels for a turn it does not own', null, ScheduledMessageStatus.CANCELED, 0],
+    [
+      'cancels for a turn it does not own',
+      null,
+      ScheduledMessageStatus.CANCELED,
+      0,
+    ],
   ] as const)(
     '%s the workout generation acknowledgement with reminders off',
     async (_name, source, status, sends) => {
@@ -962,7 +1019,12 @@ describe('AutomationService', () => {
 
   it.each([
     ['sends', { id: 'dead-event' }, ScheduledMessageStatus.SENT, 1],
-    ['cancels without the dead event', null, ScheduledMessageStatus.CANCELED, 0],
+    [
+      'cancels without the dead event',
+      null,
+      ScheduledMessageStatus.CANCELED,
+      0,
+    ],
   ] as const)(
     '%s the terminated-turn notice with reminders off',
     async (_name, dead, status, sends) => {
@@ -977,7 +1039,8 @@ describe('AutomationService', () => {
       });
       Object.assign(subject.transaction, {
         outboxEvent: {
-          ...((subject.transaction as Record<string, unknown>).outboxEvent as object),
+          ...((subject.transaction as Record<string, unknown>)
+            .outboxEvent as object),
           findFirst: jest.fn().mockResolvedValue(dead),
         },
       });
@@ -996,7 +1059,12 @@ describe('AutomationService', () => {
   // requested sources.
   it.each([
     ['sends', { id: 'source-id' }, ScheduledMessageStatus.SENT, 1],
-    ['cancels for a turn it does not own', null, ScheduledMessageStatus.CANCELED, 0],
+    [
+      'cancels for a turn it does not own',
+      null,
+      ScheduledMessageStatus.CANCELED,
+      0,
+    ],
   ] as const)(
     '%s a requested acknowledgement while DAILY_COACH is disabled',
     async (_name, source, status, sends) => {
@@ -1021,9 +1089,30 @@ describe('AutomationService', () => {
   );
 
   it.each([
-    ['sends a validated command reply', 'WHATSAPP_COACH_COMMAND', true, false, ScheduledMessageStatus.SENT, 1],
-    ['cancels a reminder source', COACH_PROACTIVE_SOURCE, true, true, ScheduledMessageStatus.CANCELED, 0],
-    ['cancels when the operator disabled it', 'WHATSAPP_COACH_COMMAND', false, false, ScheduledMessageStatus.CANCELED, 0],
+    [
+      'sends a validated command reply',
+      'WHATSAPP_COACH_COMMAND',
+      true,
+      false,
+      ScheduledMessageStatus.SENT,
+      1,
+    ],
+    [
+      'cancels a reminder source',
+      COACH_PROACTIVE_SOURCE,
+      true,
+      true,
+      ScheduledMessageStatus.CANCELED,
+      0,
+    ],
+    [
+      'cancels when the operator disabled it',
+      'WHATSAPP_COACH_COMMAND',
+      false,
+      false,
+      ScheduledMessageStatus.CANCELED,
+      0,
+    ],
   ] as const)(
     'REQUESTED_REPLY %s',
     async (_name, source, ruleEnabled, remindersEnabled, status, sends) => {
@@ -1106,13 +1195,22 @@ describe('AutomationService', () => {
   });
 
   it.each([
-    ['cancels', new Date('2026-06-09T12:00:00.000Z'), ScheduledMessageStatus.CANCELED],
-    ['keeps', new Date('2026-06-10T12:00:00.000Z'), ScheduledMessageStatus.PENDING],
+    [
+      'cancels',
+      new Date('2026-06-09T12:00:00.000Z'),
+      ScheduledMessageStatus.CANCELED,
+    ],
+    [
+      'keeps',
+      new Date('2026-06-10T12:00:00.000Z'),
+      ScheduledMessageStatus.PENDING,
+    ],
   ] as const)(
     '%s an outreach whose postponement crosses its 36 h relevance window (B2)',
     async (_name, createdAt, status) => {
       const subject = createSubject({ outreach: true, sentToday: 3 });
-      const loaded = (await subject.transaction.scheduledMessage.findUnique()) as object;
+      const loaded =
+        (await subject.transaction.scheduledMessage.findUnique()) as object;
       subject.transaction.scheduledMessage.findUnique.mockResolvedValue({
         ...loaded,
         createdAt,

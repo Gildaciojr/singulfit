@@ -424,23 +424,26 @@ export class IntegrationEventHandlersService implements OnModuleInit {
   private async processSubscriptionActivated(
     event: OutboxEvent,
   ): Promise<void> {
-    // B5/H4: revalidate the CURRENT paid coverage; a refund or cancellation
-    // between settlement and consumption suppresses onboarding and the notice.
-    if (
-      typeof this.subscriptionLifecycle.activationStillCovered === 'function' &&
-      !(await this.subscriptionLifecycle.activationStillCovered(
-        this.requiredString(event.payload, 'userId'),
-      ))
-    )
-      return;
-    await this.activationJourneyService.processUser(
-      this.requiredString(event.payload, 'userId'),
+    const userId = this.requiredString(event.payload, 'userId');
+    const cycle = {
+      subscriptionId: this.requiredString(event.payload, 'subscriptionId'),
+      invoiceId: this.requiredString(event.payload, 'invoiceId'),
+      paymentId: this.requiredString(event.payload, 'paymentId'),
+      cycleNumber: this.optionalNumber(event.payload, 'cycleNumber') ?? 1,
+    };
+    const coverage = await this.subscriptionLifecycle.fundedActivation(
+      userId,
+      cycle,
     );
+    if (!coverage) return;
+    if (coverage.currentAccess)
+      await this.activationJourneyService.processUser(userId);
     await this.subscriptionLifecycle.notifyActivated(
-      this.requiredString(event.payload, 'userId'),
-      this.optionalNumber(event.payload, 'cycleNumber') ?? 1,
+      userId,
+      cycle.cycleNumber,
       this.optionalBoolean(event.payload, 'reactivated') ?? false,
       event.createdAt,
+      cycle,
     );
   }
 

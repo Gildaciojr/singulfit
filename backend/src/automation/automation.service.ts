@@ -29,6 +29,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SubscriptionAccessService } from '../subscriptions/subscription-access.service';
 import {
+  activationCycleReference,
+  fundedActivationCycle,
+  SubscriptionActivationCycle,
+} from '../subscriptions/subscription-activation-cycle.policy';
+import {
   AUTOMATION_RULE_CODES,
   AutomationRuleCode,
 } from './automation.constants';
@@ -252,11 +257,11 @@ export class AutomationService {
       rules: rules
         .filter((rule) => rule.code !== AUTOMATION_RULE_CODES.REQUESTED_REPLY)
         .map((rule) => ({
-        ...rule,
-        enabledForUser:
-          rule.enabled &&
-          this.isRuleEnabled(rule.code as AutomationRuleCode, preferences),
-      })),
+          ...rule,
+          enabledForUser:
+            rule.enabled &&
+            this.isRuleEnabled(rule.code as AutomationRuleCode, preferences),
+        })),
       scheduledMessages,
     };
   }
@@ -443,6 +448,7 @@ export class AutomationService {
     content: string;
     scheduledFor: Date;
     availableAt?: Date;
+    activationCycle?: SubscriptionActivationCycle;
   }) {
     if (
       !input.noticeKey.trim() ||
@@ -479,6 +485,9 @@ export class AutomationService {
           context: {
             source: 'SUBSCRIPTION_LIFECYCLE',
             noticeKey: input.noticeKey,
+            ...(input.activationCycle
+              ? { activationCycle: { ...input.activationCycle } }
+              : {}),
           },
           scheduledFor: input.scheduledFor,
         },
@@ -500,6 +509,9 @@ export class AutomationService {
           context: {
             source: 'SUBSCRIPTION_LIFECYCLE',
             noticeKey: input.noticeKey,
+            ...(input.activationCycle
+              ? { activationCycle: { ...input.activationCycle } }
+              : {}),
           },
         },
         include: { automationRule: true },
@@ -1504,8 +1516,18 @@ export class AutomationService {
         : null;
     const noticeKey = typeof rawNoticeKey === 'string' ? rawNoticeKey : null;
 
-    if (noticeKey?.startsWith('activated:cycle-')) {
-      return true;
+    if (noticeKey?.startsWith('activated:')) {
+      const rawCycle =
+        typeof context === 'object' &&
+        context !== null &&
+        !Array.isArray(context)
+          ? context.activationCycle
+          : undefined;
+      const cycle = activationCycleReference(rawCycle);
+      return (
+        cycle !== null &&
+        (await fundedActivationCycle(transaction, userId, cycle, at)) !== null
+      );
     }
 
     const subscription = await transaction.subscription.findFirst({

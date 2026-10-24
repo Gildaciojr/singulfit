@@ -28,6 +28,10 @@ import {
 import { ActivationScoreService } from './activation-score.service';
 import { ActivationOnboardingService } from './activation-onboarding.service';
 import { ActivationService } from './activation.service';
+import {
+  paidSubscriptionWindows,
+  paidWindowAt,
+} from '../subscriptions/paid-subscription-coverage.policy';
 
 const MESSAGE_COOLDOWN_MS = 12 * 3_600_000;
 const DELIVERY_LEASE_MS = 60_000;
@@ -101,11 +105,13 @@ export class ActivationJourneyService {
     const latestSubscription = await this.prisma.subscription.findFirst({
       where: { userId },
       select: {
+        id: true,
+        activationInvoiceId: true,
         status: true,
         currentPeriodEnd: true,
         billingPeriodEnd: true,
         endedAt: true,
-        plan: { select: { isActive: true } },
+        plan: { select: { isActive: true, billingIntervalCount: true } },
       },
       orderBy: { updatedAt: 'desc' },
     });
@@ -114,6 +120,17 @@ export class ActivationJourneyService {
       latestSubscription?.status === SubscriptionStatus.CANCELED
     ) {
       return activation;
+    }
+
+    // The periodic journey must enforce the same funded window as the event
+    // consumer; a prepaid future cycle does not authorize today's onboarding.
+    if (latestSubscription?.activationInvoiceId) {
+      const windows = await paidSubscriptionWindows(
+        this.prisma,
+        latestSubscription.id,
+        latestSubscription.plan.billingIntervalCount,
+      );
+      if (!paidWindowAt(windows, at)) return activation;
     }
 
     // Repair durable D0 independently of cooldown and later journey stages.

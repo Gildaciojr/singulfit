@@ -116,8 +116,31 @@ export class PagBankWebhookService {
     }
 
     try {
+      let expectedChargeId: string | undefined;
+      if (event.resourceId.startsWith('ORDE')) {
+        const local = await this.prisma.payment.findMany({
+          where: {
+            provider: PaymentProvider.PAGBANK,
+            providerOrderId: event.resourceId,
+          },
+          select: { providerPaymentId: true },
+        });
+        const chargeIds = [
+          ...new Set(
+            local
+              .map((payment) => payment.providerPaymentId)
+              .filter((id): id is string => !!id?.startsWith('CHAR')),
+          ),
+        ];
+        if (chargeIds.length > 1)
+          throw new BadRequestException(
+            'PAGBANK_LOCAL_CHARGE_AMBIGUOUS: pedido vinculado a mais de uma cobrança local',
+          );
+        expectedChargeId = chargeIds[0];
+      }
       const canonicalPayment = await this.paymentGateway.getPayment(
         event.resourceId,
+        ...(expectedChargeId ? [expectedChargeId] : []),
       );
       const outcome =
         await this.webhookProcessorService.processPagBankPayment(

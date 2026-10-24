@@ -5,6 +5,10 @@ import { AutomationService } from '../automation/automation.service';
 import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionAccessService } from './subscription-access.service';
+import {
+  fundedActivationCycle,
+  SubscriptionActivationCycle,
+} from './subscription-activation-cycle.policy';
 
 @Injectable()
 export class SubscriptionLifecycleService {
@@ -114,7 +118,10 @@ export class SubscriptionLifecycleService {
    * cancellation. Its age never authorizes current effects: onboarding and
    * the activation notice require a paid cycle covering NOW.
    */
-  async activationStillCovered(userId: string, now = new Date()): Promise<boolean> {
+  async activationStillCovered(
+    userId: string,
+    now = new Date(),
+  ): Promise<boolean> {
     try {
       await this.access.requireAccess(userId, now);
       return true;
@@ -129,7 +136,14 @@ export class SubscriptionLifecycleService {
     cycleNumber: number,
     reactivated: boolean,
     at = new Date(),
+    cycle?: SubscriptionActivationCycle,
   ) {
+    // The event timestamp is scheduling identity, never evidence of access now.
+    const coverage = cycle
+      ? await fundedActivationCycle(this.prisma, userId, cycle)
+      : null;
+    if (cycle && !coverage) return null;
+    if (!cycle && !(await this.activationStillCovered(userId))) return null;
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { name: true },
@@ -138,22 +152,32 @@ export class SubscriptionLifecycleService {
       return null;
     }
 
-    if (cycleNumber === 1 && !reactivated) {
+    const future = coverage && coverage.startsAt > new Date();
+    if (cycleNumber === 1 && !reactivated && !future) {
       return null;
     }
 
     const name = this.firstName(user.name);
-    const content = reactivated
-      ? `Bem-vindo de volta, ${name}. Mantive todo o seu histórico. Vamos continuar exatamente de onde paramos.`
-      : `${name}, sua assinatura foi renovada. Seu acompanhamento continua normalmente e todo o seu histórico permanece disponível.`;
+    const content = future
+      ? `${name}, seu pagamento foi confirmado. Seu ciclo começa em ${coverage.startsAt.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (horário de Brasília). Seu histórico está preservado e não é necessário pagar novamente.`
+      : reactivated
+        ? `Bem-vindo de volta, ${name}. Mantive todo o seu histórico. Vamos continuar exatamente de onde paramos.`
+        : `${name}, sua assinatura foi renovada. Seu acompanhamento continua normalmente e todo o seu histórico permanece disponível.`;
 
     return this.automation.scheduleSubscriptionNotice({
       userId,
-      noticeKey: `activated:cycle-${cycleNumber}`,
+      noticeKey: cycle
+        ? `activated:${cycle.subscriptionId}:cycle-${cycleNumber}`
+        : `activated:cycle-${cycleNumber}`,
       content,
       scheduledFor: at,
       availableAt: at,
+      ...(cycle ? { activationCycle: cycle } : {}),
     });
+  }
+
+  fundedActivation(userId: string, cycle: SubscriptionActivationCycle) {
+    return fundedActivationCycle(this.prisma, userId, cycle);
   }
 
   private async schedulePreDueNotices(

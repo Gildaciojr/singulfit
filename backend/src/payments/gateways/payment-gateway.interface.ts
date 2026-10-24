@@ -95,5 +95,8 @@ export interface PaymentGateway {
     input: CreateGatewayCreditCardPayment,
   ): Promise<GatewayCreditCardPayment>;
 
-  getPayment(resourceId: string): Promise<CanonicalGatewayPayment>;
+  getPayment(
+    resourceId: string,
+    expectedChargeId?: string,
+  ): Promise<CanonicalGatewayPayment>;
 }

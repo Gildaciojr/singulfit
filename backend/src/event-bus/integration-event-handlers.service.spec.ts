@@ -380,6 +380,12 @@ describe('IntegrationEventHandlersService', () => {
   function subscriptionLifecycle() {
     return {
       authorizeOrNotify: jest.fn().mockResolvedValue(true),
+      fundedActivation: jest
+        .fn()
+        .mockResolvedValue({
+          currentAccess: true,
+          startsAt: new Date('2026-06-01T00:00:00Z'),
+        }),
       notifyActivated: jest.fn().mockResolvedValue(undefined),
     };
   }
@@ -405,55 +411,79 @@ describe('IntegrationEventHandlersService', () => {
     } satisfies OutboxEvent;
   }
 
-  it('triggers activation journey when a subscription is activated', async () => {
-    const registry = new EventHandlerRegistry();
-    const activationJourney = {
-      processUser: jest.fn().mockResolvedValue({ id: 'activation-id' }),
-    };
-    const activationOnboarding = {
-      processTextMessage: jest.fn(),
-    };
-    const handlers = new IntegrationEventHandlersService(
-      registry,
-      {} as PagBankWebhookService,
-      {} as EvolutionWebhookService,
-      {} as NutritionService,
-      {} as NutritionVisionService,
-      {} as ResponseBuilderService,
-      {} as EvolutionSendService,
-      {} as CoachCommandService,
-      {} as AutomationService,
-      activationJourney as unknown as ActivationJourneyService,
-      activationOnboarding as unknown as ActivationOnboardingService,
-      acquisitionRollout() as unknown as ProfileAcquisitionInternalRolloutService,
-      subscriptionLifecycle() as unknown as SubscriptionLifecycleService,
-    );
+  it.each([true, false])(
+    'processes a funded cycle with current access %s and always offers its verified notice',
+    async (currentAccess) => {
+      const registry = new EventHandlerRegistry();
+      const activationJourney = {
+        processUser: jest.fn().mockResolvedValue({ id: 'activation-id' }),
+      };
+      const activationOnboarding = {
+        processTextMessage: jest.fn(),
+      };
+      const lifecycle = subscriptionLifecycle();
+      lifecycle.fundedActivation.mockResolvedValue({
+        currentAccess,
+        startsAt: new Date('2026-06-18T00:00:00Z'),
+      });
+      const handlers = new IntegrationEventHandlersService(
+        registry,
+        {} as PagBankWebhookService,
+        {} as EvolutionWebhookService,
+        {} as NutritionService,
+        {} as NutritionVisionService,
+        {} as ResponseBuilderService,
+        {} as EvolutionSendService,
+        {} as CoachCommandService,
+        {} as AutomationService,
+        activationJourney as unknown as ActivationJourneyService,
+        activationOnboarding as unknown as ActivationOnboardingService,
+        acquisitionRollout() as unknown as ProfileAcquisitionInternalRolloutService,
+        lifecycle as unknown as SubscriptionLifecycleService,
+      );
 
-    handlers.onModuleInit();
-    const handler = registry.get(INTERNAL_EVENT.SUBSCRIPTION_ACTIVATED);
+      handlers.onModuleInit();
+      const handler = registry.get(INTERNAL_EVENT.SUBSCRIPTION_ACTIVATED);
 
-    expect(handler).toBeDefined();
+      expect(handler).toBeDefined();
 
-    if (!handler) {
-      throw new Error('Handler SUBSCRIPTION_ACTIVATED não registrado');
-    }
+      if (!handler) {
+        throw new Error('Handler SUBSCRIPTION_ACTIVATED não registrado');
+      }
 
-    await handler(
-      outboxEvent(INTERNAL_EVENT.SUBSCRIPTION_ACTIVATED, {
-        userId: 'user-id',
-        subscriptionId: 'subscription-id',
-      }),
-    );
+      await handler(
+        outboxEvent(INTERNAL_EVENT.SUBSCRIPTION_ACTIVATED, {
+          userId: 'user-id',
+          subscriptionId: 'subscription-id',
+          invoiceId: 'invoice-id',
+          paymentId: 'payment-id',
+        }),
+      );
 
-    expect(activationJourney.processUser).toHaveBeenCalledWith('user-id');
-  });
+      if (currentAccess)
+        expect(activationJourney.processUser).toHaveBeenCalledWith('user-id');
+      else expect(activationJourney.processUser).not.toHaveBeenCalled();
+      expect(lifecycle.notifyActivated).toHaveBeenCalledWith(
+        'user-id',
+        1,
+        false,
+        expect.any(Date),
+        {
+          subscriptionId: 'subscription-id',
+          invoiceId: 'invoice-id',
+          paymentId: 'payment-id',
+          cycleNumber: 1,
+        },
+      );
+    },
+  );
 
   it('B5/H4: suppresses onboarding and notice when no paid cycle covers now', async () => {
     const registry = new EventHandlerRegistry();
     const activationJourney = { processUser: jest.fn() };
     const lifecycle = {
       ...subscriptionLifecycle(),
-      activationStillCovered: jest.fn().mockResolvedValue(false),
+      fundedActivation: jest.fn().mockResolvedValue(null),
       notifyActivated: jest.fn(),
     };
     const handlers = new IntegrationEventHandlersService(
@@ -467,7 +497,9 @@ describe('IntegrationEventHandlersService', () => {
       {} as CoachCommandService,
       {} as AutomationService,
       activationJourney as unknown as ActivationJourneyService,
-      { processTextMessage: jest.fn() } as unknown as ActivationOnboardingService,
+      {
+        processTextMessage: jest.fn(),
+      } as unknown as ActivationOnboardingService,
       acquisitionRollout() as unknown as ProfileAcquisitionInternalRolloutService,
       lifecycle as unknown as SubscriptionLifecycleService,
     );
@@ -477,9 +509,16 @@ describe('IntegrationEventHandlersService', () => {
         userId: 'user-id',
         subscriptionId: 'subscription-id',
         cycleNumber: 2,
+        invoiceId: 'invoice-id',
+        paymentId: 'payment-id',
       }),
     );
-    expect(lifecycle.activationStillCovered).toHaveBeenCalledWith('user-id');
+    expect(lifecycle.fundedActivation).toHaveBeenCalledWith('user-id', {
+      subscriptionId: 'subscription-id',
+      invoiceId: 'invoice-id',
+      paymentId: 'payment-id',
+      cycleNumber: 2,
+    });
     expect(activationJourney.processUser).not.toHaveBeenCalled();
     expect(lifecycle.notifyActivated).not.toHaveBeenCalled();
   });

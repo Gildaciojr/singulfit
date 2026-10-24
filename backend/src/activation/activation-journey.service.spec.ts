@@ -46,6 +46,7 @@ describe('ActivationJourneyService', () => {
       },
     };
     const prisma = {
+      invoice: { findMany: jest.fn().mockResolvedValue([]) },
       user: {
         findMany: jest.fn().mockResolvedValue([]),
         findUniqueOrThrow: jest.fn(),
@@ -161,6 +162,47 @@ describe('ActivationJourneyService', () => {
     });
     return setup;
   }
+
+  it.each([
+    { windows: [] },
+    {
+      windows: [
+        {
+          id: 'future-invoice',
+          cycleNumber: 2,
+          periodStart: new Date('2026-11-01Z'),
+          periodEnd: new Date('2026-12-01Z'),
+          paidAt: new Date('2026-10-24Z'),
+        },
+      ],
+    },
+  ])(
+    'does not start a periodic paid journey without current coverage %j',
+    async ({ windows }) => {
+      const s = subject();
+      const at = new Date('2026-10-24T12:00:00Z');
+      const activation = {
+        id: 'a',
+        paidAt: at,
+        currentStage: ActivationStage.PAID,
+      };
+      s.activationService.reconcile.mockResolvedValue(activation);
+      s.prisma.subscription.findFirst.mockResolvedValue({
+        id: 's',
+        activationInvoiceId: 'funding',
+        status: 'ACTIVE',
+        plan: { isActive: true, billingIntervalCount: 1 },
+        currentPeriodEnd: new Date('2026-12-01Z'),
+      });
+      s.prisma.invoice.findMany.mockResolvedValue(windows);
+      await expect(s.service.processUser('owner', at)).resolves.toBe(
+        activation,
+      );
+      expect(s.onboarding.start).not.toHaveBeenCalled();
+      expect(s.evolution.sendText).not.toHaveBeenCalled();
+      expect(s.conversations.getOrCreateActive).not.toHaveBeenCalled();
+    },
+  );
 
   function sendD0(setup: ReturnType<typeof d0Subject>) {
     const at = new Date('2026-10-13T12:00:00Z');
