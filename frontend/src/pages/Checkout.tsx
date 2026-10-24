@@ -66,7 +66,10 @@ type RegisterFormState = {
   password: string;
 };
 
-type RegisterFormErrors = Partial<Record<keyof RegisterFormState, string>>;
+type RegistrationConsentField = "termsAccepted" | "healthDataConsent";
+type RegisterFormErrors = Partial<
+  Record<keyof RegisterFormState | RegistrationConsentField, string>
+>;
 
 type PaymentMethodOption = "PIX" | "CREDIT_CARD";
 
@@ -122,6 +125,8 @@ export default function Checkout() {
     initialPlan.type,
   );
   const [form, setForm] = useState<RegisterFormState>(initialFormState);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [healthDataConsent, setHealthDataConsent] = useState(false);
   const [errors, setErrors] = useState<RegisterFormErrors>({});
   const [paymentMethod, setPaymentMethod] =
     useState<PaymentMethodOption>("PIX");
@@ -223,6 +228,15 @@ export default function Checkout() {
     }));
   }
 
+  function updateConsent(
+    field: RegistrationConsentField,
+    accepted: boolean,
+  ): void {
+    if (field === "termsAccepted") setTermsAccepted(accepted);
+    else setHealthDataConsent(accepted);
+    setErrors((current) => ({ ...current, [field]: undefined }));
+  }
+
   function selectPaymentMethod(nextMethod: PaymentMethodOption): void {
     setPaymentMethod(nextMethod);
     setCardErrors({});
@@ -242,7 +256,7 @@ export default function Checkout() {
       });
       return;
     }
-    const validation = validateForm(form);
+    const validation = validateForm(form, termsAccepted, healthDataConsent);
     const cardValidation =
       paymentMethod === "CREDIT_CARD" ? validateCardForm(cardForm) : {};
 
@@ -264,6 +278,8 @@ export default function Checkout() {
         password: form.password,
         planType: selectedPlan,
         offerPlanId: offer.id,
+        termsAccepted,
+        healthDataConsent,
       });
 
       clearCheckoutSession();
@@ -428,6 +444,8 @@ export default function Checkout() {
     setCreditCardPayment(null);
     setPollingStartedAt(null);
     setSessionExpired(false);
+    setTermsAccepted(false);
+    setHealthDataConsent(false);
   }
 
   async function createPixWithSessionRefresh(
@@ -530,11 +548,23 @@ export default function Checkout() {
       return;
     }
 
-    await navigator.clipboard.writeText(code);
-    toast({
-      title: "Código PIX copiado",
-      description: "Cole no app do seu banco para concluir o pagamento.",
-    });
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard indisponível");
+      }
+      await navigator.clipboard.writeText(code);
+      toast({
+        title: "Código PIX copiado",
+        description: "Cole no app do seu banco para concluir o pagamento.",
+      });
+    } catch {
+      toast({
+        title: "Copie o código PIX manualmente",
+        description:
+          "Selecione o código no campo Copia e cola e copie para o app do seu banco.",
+        variant: "destructive",
+      });
+    }
   }
 
   return (
@@ -547,7 +577,7 @@ export default function Checkout() {
           className="inline-flex min-h-11 items-center gap-2 rounded-md text-sm font-semibold text-emerald-900 hover:text-emerald-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
         >
           <ArrowLeft className="h-4 w-4" />
-          Voltar para a landing
+          Voltar ao início
         </Link>
 
         <section className="mt-3 grid min-w-0 gap-5 sm:gap-6 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] lg:items-start lg:gap-7">
@@ -591,6 +621,12 @@ export default function Checkout() {
                   <Button type="submit" disabled={loggingIn}>
                     {loggingIn ? "Entrando..." : "Entrar e continuar"}
                   </Button>
+                  <a
+                    href="mailto:atendimento@singulfit.com.br"
+                    className="rounded text-sm text-emerald-900 underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                  >
+                    Esqueceu sua senha? Fale com o atendimento
+                  </a>
                   <Button
                     type="button"
                     variant="outline"
@@ -627,8 +663,11 @@ export default function Checkout() {
                 cardForm={cardForm}
                 errors={errors}
                 form={form}
+                termsAccepted={termsAccepted}
+                healthDataConsent={healthDataConsent}
                 onCardChange={updateCardField}
                 onChange={updateField}
+                onConsentChange={updateConsent}
                 onPaymentMethodChange={selectPaymentMethod}
                 onSubmit={submitRegister}
                 paymentMethod={paymentMethod}
@@ -852,8 +891,11 @@ function RegisterCard({
   cardForm,
   errors,
   form,
+  termsAccepted,
+  healthDataConsent,
   onCardChange,
   onChange,
+  onConsentChange,
   onPaymentMethodChange,
   onSubmit,
   paymentMethod,
@@ -864,8 +906,11 @@ function RegisterCard({
   cardForm: CardFormState;
   errors: RegisterFormErrors;
   form: RegisterFormState;
+  termsAccepted: boolean;
+  healthDataConsent: boolean;
   onCardChange: (field: keyof CardFormState, value: string) => void;
   onChange: (field: keyof RegisterFormState, value: string) => void;
+  onConsentChange: (field: RegistrationConsentField, accepted: boolean) => void;
   onPaymentMethodChange: (method: PaymentMethodOption) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   paymentMethod: PaymentMethodOption;
@@ -894,12 +939,14 @@ function RegisterCard({
         <form className="space-y-2.5" onSubmit={onSubmit}>
           <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
             <FormField
+              autoComplete="given-name"
               error={errors.firstName}
               label="Nome"
               onChange={(value) => onChange("firstName", value)}
               value={form.firstName}
             />
             <FormField
+              autoComplete="family-name"
               error={errors.lastName}
               label="Sobrenome"
               onChange={(value) => onChange("lastName", value)}
@@ -909,6 +956,7 @@ function RegisterCard({
 
           <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
             <FormField
+              autoComplete="tel-national"
               error={errors.phone}
               inputMode="tel"
               label="Telefone com DDD"
@@ -927,6 +975,7 @@ function RegisterCard({
           </div>
 
           <FormField
+            autoComplete="email"
             error={errors.email}
             label="Email"
             onChange={(value) => onChange("email", value)}
@@ -936,8 +985,11 @@ function RegisterCard({
           />
 
           <FormField
+            autoComplete="new-password"
             error={errors.password}
+            hint="Use pelo menos 8 caracteres."
             label="Senha"
+            minLength={8}
             onChange={(value) => onChange("password", value)}
             type="password"
             value={form.password}
@@ -966,6 +1018,98 @@ function RegisterCard({
               onChange={onCardChange}
             />
           )}
+
+          <fieldset className="space-y-3 rounded-xl border border-zinc-200 px-3 pb-3">
+            <legend className="px-1 text-sm font-semibold text-zinc-900">
+              Antes de criar sua conta
+            </legend>
+            <div className="flex items-start gap-3">
+              <input
+                id="terms-accepted"
+                type="checkbox"
+                checked={termsAccepted}
+                onChange={(event) =>
+                  onConsentChange("termsAccepted", event.target.checked)
+                }
+                required
+                aria-invalid={Boolean(errors.termsAccepted)}
+                aria-describedby={
+                  errors.termsAccepted ? "terms-accepted-error" : undefined
+                }
+                className="mt-1 h-4 w-4 shrink-0 accent-emerald-900 focus-visible:ring-2 focus-visible:ring-emerald-700"
+              />
+              <div>
+                <Label
+                  htmlFor="terms-accepted"
+                  className="text-xs font-normal leading-5 text-zinc-700"
+                >
+                  Li e concordo com os{" "}
+                  <Link
+                    to="/termos-de-uso"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded text-emerald-900 underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-emerald-700"
+                  >
+                    Termos de Uso
+                  </Link>{" "}
+                  e estou ciente da{" "}
+                  <Link
+                    to="/politica-de-privacidade"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded text-emerald-900 underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-emerald-700"
+                  >
+                    Política de Privacidade
+                  </Link>
+                  .
+                </Label>
+                {errors.termsAccepted && (
+                  <p
+                    id="terms-accepted-error"
+                    className="mt-1 text-xs font-semibold text-red-700"
+                  >
+                    {errors.termsAccepted}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <input
+                id="health-data-consent"
+                type="checkbox"
+                checked={healthDataConsent}
+                onChange={(event) =>
+                  onConsentChange("healthDataConsent", event.target.checked)
+                }
+                required
+                aria-invalid={Boolean(errors.healthDataConsent)}
+                aria-describedby={
+                  errors.healthDataConsent
+                    ? "health-data-consent-error"
+                    : undefined
+                }
+                className="mt-1 h-4 w-4 shrink-0 accent-emerald-900 focus-visible:ring-2 focus-visible:ring-emerald-700"
+              />
+              <div>
+                <Label
+                  htmlFor="health-data-consent"
+                  className="text-xs font-normal leading-5 text-zinc-700"
+                >
+                  Autorizo o uso dos dados de saúde que eu informar, como
+                  condições de saúde, alergias e limitações físicas, para
+                  personalizar meu acompanhamento de alimentação e treinos.
+                </Label>
+                {errors.healthDataConsent && (
+                  <p
+                    id="health-data-consent-error"
+                    className="mt-1 text-xs font-semibold text-red-700"
+                  >
+                    {errors.healthDataConsent}
+                  </p>
+                )}
+              </div>
+            </div>
+          </fieldset>
 
           <Button
             type="submit"
@@ -1109,17 +1253,23 @@ function CreditCardForm({
 }
 
 function FormField({
+  autoComplete,
   error,
+  hint,
   inputMode,
   label,
+  minLength,
   onChange,
   placeholder,
   type = "text",
   value,
 }: {
+  autoComplete?: string;
   error?: string;
+  hint?: string;
   inputMode?: "email" | "numeric" | "tel" | "text";
   label: string;
+  minLength?: number;
   onChange: (value: string) => void;
   placeholder?: string;
   type?: "email" | "password" | "text";
@@ -1134,15 +1284,26 @@ function FormField({
       </Label>
       <Input
         id={id}
+        autoComplete={autoComplete}
         aria-invalid={Boolean(error)}
-        aria-describedby={error ? `${id}-error` : undefined}
+        aria-describedby={
+          [hint ? `${id}-hint` : null, error ? `${id}-error` : null]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         inputMode={inputMode}
+        minLength={minLength}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
         type={type}
         value={value}
         className="mt-1 h-11 min-w-0 lg:h-10 rounded-xl border-zinc-300 bg-white text-base focus-visible:ring-emerald-700 md:text-sm"
       />
+      {hint && (
+        <p id={`${id}-hint`} className="mt-1 text-xs text-zinc-600">
+          {hint}
+        </p>
+      )}
       {error && (
         <p
           id={`${id}-error`}
@@ -1329,19 +1490,20 @@ function SavedCheckoutCard({
   return (
     <StatusCard
       icon={<Clock3 className="h-9 w-9 text-emerald-800" />}
-      title="Pagamento encontrado"
+      title="Sessão anterior encontrada"
       tone="warning"
     >
-      <p>Encontramos um pagamento iniciado anteriormente.</p>
+      <p>Há uma sessão salva neste dispositivo.</p>
       <p className="mt-3">
-        Você pode continuar esse pagamento ou iniciar um novo checkout.
+        Continue para consultar sua conta e o pagamento, ou inicie um novo
+        checkout.
       </p>
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
         <Button
           className="rounded-2xl bg-emerald-900 text-white hover:bg-emerald-950"
           onClick={onContinue}
         >
-          Continuar pagamento
+          Continuar com minha conta
         </Button>
         <Button className="rounded-2xl" variant="outline" onClick={onStartNew}>
           Iniciar novo checkout
@@ -1369,7 +1531,7 @@ function ApprovedCard({
         Você receberá uma mensagem no WhatsApp informado em seu cadastro.
       </p>
       <p className="mt-3">
-        Através dela você poderá iniciar suas análises nutricionais.
+        Por lá, você poderá iniciar seu acompanhamento de alimentação e treinos.
       </p>
       <Button className="mt-5" onClick={onRenew} disabled={renewing}>
         Gerar PIX para renovar por mais um ciclo
@@ -1518,7 +1680,11 @@ function StatusCard({
   );
 }
 
-function validateForm(form: RegisterFormState): RegisterFormErrors {
+function validateForm(
+  form: RegisterFormState,
+  termsAccepted: boolean,
+  healthDataConsent: boolean,
+): RegisterFormErrors {
   const errors: RegisterFormErrors = {};
 
   if (form.firstName.trim().length < 2) {
@@ -1543,6 +1709,15 @@ function validateForm(form: RegisterFormState): RegisterFormErrors {
 
   if (form.password.length < 8) {
     errors.password = "A senha precisa ter pelo menos 8 caracteres.";
+  }
+
+  if (!termsAccepted) {
+    errors.termsAccepted =
+      "Leia os termos e a política para confirmar sua ciência antes de criar a conta.";
+  }
+  if (!healthDataConsent) {
+    errors.healthDataConsent =
+      "Para este acompanhamento personalizado, precisamos da sua autorização para usar os dados de saúde que informar.";
   }
 
   return errors;

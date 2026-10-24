@@ -1,6 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
   ArrowRight,
@@ -318,7 +319,11 @@ export default function Footer() {
             {/* Marca */}
 
             <div className="flex flex-col items-center lg:items-start">
-              <img src={singulfitLogo} alt="SingulFit" className="h-16 w-auto" />
+              <img
+                src={singulfitLogo}
+                alt="SingulFit"
+                className="h-16 w-auto"
+              />
 
               <p
                 className="
@@ -385,8 +390,10 @@ export default function Footer() {
             {/* Navegação */}
 
             <nav
+              aria-label="Links do site"
               className="
         flex
+        flex-wrap
         items-center
         justify-center
         gap-8
@@ -397,25 +404,39 @@ export default function Footer() {
       "
             >
               <a
-                href="#pricing"
+                href="/#pricing"
                 className="relative transition-all duration-300 hover:-translate-y-0.5 hover:text-emerald-700"
               >
                 Planos
               </a>
 
               <a
-                href="#faq"
+                href="/#faq"
                 className="relative transition-all duration-300 hover:-translate-y-0.5 hover:text-emerald-700"
               >
                 FAQ
               </a>
 
               <a
-                href="#guarantee"
+                href="/#guarantee"
                 className="relative transition-all duration-300 hover:-translate-y-0.5 hover:text-emerald-700"
               >
                 Experiência SingulFit
               </a>
+
+              <Link
+                to="/termos-de-uso"
+                className="relative transition-all duration-300 hover:-translate-y-0.5 hover:text-emerald-700"
+              >
+                Termos de Uso
+              </Link>
+
+              <Link
+                to="/politica-de-privacidade"
+                className="relative transition-all duration-300 hover:-translate-y-0.5 hover:text-emerald-700"
+              >
+                Política de Privacidade
+              </Link>
             </nav>
           </div>
 

@@ -36,6 +36,8 @@ export const TERMINAL_CHECKOUT_STATUSES = new Set<CheckoutStatus>([
 ]);
 
 export type RegisterCheckoutPayload = {
+  termsAccepted: boolean;
+  healthDataConsent: boolean;
   name: string;
   phone: string;
   cpf: string;

@@ -8,9 +8,22 @@ import {
   Length,
   MaxLength,
   MinLength,
+  Equals,
 } from 'class-validator';
 
 export class RegisterDto {
+  @Equals(true, {
+    message:
+      'Leia e aceite os Termos de Uso e a Política de Privacidade para criar sua conta.',
+  })
+  termsAccepted!: boolean;
+
+  @Equals(true, {
+    message:
+      'A personalização exige sua autorização específica para tratar os dados de saúde informados.',
+  })
+  healthDataConsent!: boolean;
+
   @IsString()
   @MinLength(2)
   name!: string;

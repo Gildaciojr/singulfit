@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { RegisterDto } from './dto/register.dto';
 import { UsersService } from '../users/users.service';
@@ -31,6 +35,11 @@ export class AuthService {
   ) {}
 
   async register(data: RegisterDto, metadata: AuthRequestMetadata = {}) {
+    if (data.termsAccepted !== true || data.healthDataConsent !== true) {
+      throw new BadRequestException(
+        'Confirme os termos e a autorização de tratamento de dados para criar sua conta.',
+      );
+    }
     const passwordHash = await bcrypt.hash(
       data.password,
       AuthService.PASSWORD_SALT_ROUNDS,
@@ -49,13 +58,30 @@ export class AuthService {
           state: data.state,
           zipCode: data.zipCode,
         },
-        (transaction, userId) =>
-          this.subscriptionsService.createPendingSubscriptionInTransaction(
-            transaction,
+        async (transaction, userId) => {
+          const subscription =
+            await this.subscriptionsService.createPendingSubscriptionInTransaction(
+              transaction,
+              userId,
+              data.planType,
+              data.offerPlanId,
+            );
+          await this.auditService.recordInTransaction(transaction, {
             userId,
-            data.planType,
-            data.offerPlanId,
-          ),
+            action: 'CHECKOUT_CONSENT_RECORDED',
+            entityType: 'USER',
+            entityId: userId,
+            metadata: {
+              termsVersion: '2026-10-24',
+              privacyVersion: '2026-10-24',
+              termsAccepted: true,
+              healthDataConsent: true,
+              purpose: 'PERSONALIZED_NUTRITION_AND_WORKOUT_COACHING',
+              source: 'CHECKOUT_REGISTRATION',
+            },
+          });
+          return subscription;
+        },
       );
 
     const authenticatedUser = await this.usersService.updateLastLoginAt(

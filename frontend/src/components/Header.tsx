@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Menu, X, ArrowRight } from "lucide-react";
 
@@ -12,12 +13,29 @@ type Props = {
 };
 
 export default function Header({ data }: Props) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [activeSection, setActiveSection] = useState("");
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const mobileMenuId = "singulfit-mobile-menu";
+
+  useEffect(() => {
+    if (location.pathname !== "/") {
+      setActiveSection("");
+      return;
+    }
+    if (!location.hash) return;
+    // Route navigation mounts the landing before resolving its section.
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(location.hash.slice(1))?.scrollIntoView({
+        behavior: "smooth",
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [location.pathname, location.hash]);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -69,16 +87,19 @@ export default function Header({ data }: Props) {
   };
 
   const scrollTo = (target: string) => {
+    if (mobileOpen) {
+      closeMobileMenu();
+    }
+    if (location.pathname !== "/") {
+      navigate(`/#${encodeURIComponent(target)}`);
+      return;
+    }
     const element = document.getElementById(target);
 
     if (element) {
       element.scrollIntoView({
         behavior: "smooth",
       });
-    }
-
-    if (mobileOpen) {
-      closeMobileMenu();
     }
   };
 
@@ -100,8 +121,8 @@ export default function Header({ data }: Props) {
             {/* LOGO */}
 
             <button
-              onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-              aria-label="Voltar ao início da página"
+              onClick={() => scrollTo("hero")}
+              aria-label="Voltar ao início"
               className="flex min-h-11 items-center gap-3"
               type="button"
             >
