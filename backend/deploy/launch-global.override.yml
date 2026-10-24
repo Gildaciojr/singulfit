@@ -1,0 +1,19 @@
+# Add AFTER launch-canary.override.yml only when pilot evidence and commercial
+# prerequisites are complete. This file is not an approval or deployment tool.
+x-global-environment: &global-environment
+  WORKOUT_V15_ROLLOUT_MODE: GLOBAL
+  WORKOUT_V15_GLOBAL_AUTHORIZED: "true"
+  COACH_WEEKLY_REPORT_MODE: GLOBAL
+  COACH_WEEKLY_REPORT_GLOBAL_AUTHORIZED: "true"
+  AUDIO_TRANSCRIPTION_MODE: GLOBAL
+  AUDIO_TRANSCRIPTION_GLOBAL_AUTHORIZED: "true"
+
+services:
+  backend-api:
+    environment: *global-environment
+  worker-outbox:
+    environment: *global-environment
+  worker-ai:
+    environment: *global-environment
+  worker-automation:
+    environment: *global-environment

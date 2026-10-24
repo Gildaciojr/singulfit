@@ -1,4 +1,4 @@
-param([ValidateSet('Ordering', 'Workout')][string]$Suite = 'Ordering')
+param([ValidateSet('Ordering', 'Workout', 'Conversation')][string]$Suite = 'Ordering')
 
 $ErrorActionPreference = 'Stop'
 $containerName = 'singulfit-a2-certification-20261022'
@@ -19,7 +19,7 @@ $addresses = @($inspection.NetworkSettings.Networks.PSObject.Properties.Value |
 if ($addresses.Count -eq 0) { throw 'Test container has no attested server address.' }
 $backendRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $settings = @{
-  SINGULFIT_P0_INTEGRATION_DATABASE_URL = 'postgresql://codex_a2:codex_a2_test_only@127.0.0.1:55473/singulfit_macro_consolidated_a2?schema=public'
+  SINGULFIT_P0_INTEGRATION_DATABASE_URL = 'postgresql://codex_a2:codex_a2_test_only@127.0.0.1:55473/singulfit_ordering_a2?schema=public'
   SINGULFIT_P0_ISOLATION = 'A2_EXCLUSIVE_DISPOSABLE'
   SINGULFIT_P0_A2_SERVER_ADDRESSES = ($addresses -join ',')
   OPENAI_API_KEY = $null
@@ -31,8 +31,16 @@ if ($Suite -eq 'Workout') {
     OPENAI_API_KEY = $null
   }
 }
+if ($Suite -eq 'Conversation') {
+  $settings = @{
+    CONVERSATION_CONTINUATION_INTEGRATION_DATABASE_URL = 'postgresql://codex_a2:codex_a2_test_only@127.0.0.1:55473/singulfit_macro_consolidated_a2?schema=public'
+    OPENAI_API_KEY = $null
+  }
+}
 $testPath = if ($Suite -eq 'Workout') {
   'src/workout/v2/workout-weekly-program.postgres.integration.spec.ts'
+} elseif ($Suite -eq 'Conversation') {
+  'src/conversation/tests/conversation-production-incidents.integration.spec.ts'
 } else {
   'src/activation/onboarding-ingress-order.postgres.integration.spec.ts'
 }
@@ -42,7 +50,12 @@ $testExit = 1
 Push-Location $backendRoot
 try {
   foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process') }
-  & node node_modules/jest/bin/jest.js --runInBand --runTestsByPath $testPath
+  # Conversation fixtures replay seven days or twelve turns in one scenario;
+  # ordering scenarios also replay a complete multi-turn onboarding.
+  # This is a bound for that entire DB scenario, not a per-turn latency SLA;
+  # assertions, provider isolation and the other suites' budgets stay intact.
+  $scenarioOptions = if ($Suite -in @('Conversation', 'Ordering')) { @('--testTimeout', '30000') } else { @() }
+  & node node_modules/jest/bin/jest.js --runInBand --runTestsByPath $testPath @scenarioOptions
   $testExit = $LASTEXITCODE
 }
 finally {

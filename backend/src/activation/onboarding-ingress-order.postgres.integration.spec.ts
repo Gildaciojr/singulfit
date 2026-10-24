@@ -30,7 +30,7 @@ const a2Addresses = (process.env.SINGULFIT_P0_A2_SERVER_ADDRESSES ?? '')
   .filter(Boolean);
 const attestedA2 =
   a2Disposable &&
-  /^postgresql:\/\/codex_a2:[a-zA-Z0-9_]+@127\.0\.0\.1:55473\/singulfit_macro_consolidated_a2\?schema=public$/u.test(
+  /^postgresql:\/\/codex_a2:[a-zA-Z0-9_]+@127\.0\.0\.1:55473\/singulfit_ordering_a2\?schema=public$/u.test(
     url ?? '',
   ) &&
   a2Addresses.length > 0 &&
@@ -123,7 +123,7 @@ if (
     `;
       expect(identity.version).toContain('PostgreSQL 16.');
       expect(identity.database).toBe(
-        attestedA2 ? 'singulfit_macro_consolidated_a2' : 'sf_p0_closure',
+        attestedA2 ? 'singulfit_ordering_a2' : 'sf_p0_closure',
       );
       if (attestedA2) expect(a2Addresses).toContain(identity.address);
       else expect(identity.address).toBe('127.0.0.1/32');

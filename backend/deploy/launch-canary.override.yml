@@ -1,0 +1,31 @@
+# Prepared configuration only. Apply after the release gate, with the existing
+# SingulFit compose files. Contains no secrets and creates no new services.
+x-launch-environment: &launch-environment
+  WORKOUT_V15_ROLLOUT_MODE: ALLOWLIST
+  WORKOUT_V15_ALLOWED_USER_IDS: "${SINGULFIT_LAUNCH_CANARY_USER_IDS:?Set the verified pilot user IDs}"
+  WORKOUT_V15_GLOBAL_AUTHORIZED: "false"
+  WORKOUT_V15_FALLBACK_TO_V12: "true"
+  COACH_WEEKLY_REPORT_MODE: CANARY
+  COACH_WEEKLY_REPORT_CANARY_USER_IDS: "${SINGULFIT_LAUNCH_CANARY_USER_IDS:?Set the verified pilot user IDs}"
+  COACH_WEEKLY_REPORT_GLOBAL_AUTHORIZED: "false"
+  AUDIO_TRANSCRIPTION_MODE: CANARY
+  AUDIO_TRANSCRIPTION_CANARY_USER_IDS: "${SINGULFIT_LAUNCH_CANARY_USER_IDS:?Set the verified pilot user IDs}"
+  AUDIO_TRANSCRIPTION_GLOBAL_AUTHORIZED: "false"
+  AUDIO_TRANSCRIPTION_PROVIDER: OPENAI
+  OPENAI_MODEL_AUDIO: gpt-4o-mini-transcribe-2025-12-15
+  OPENAI_AUDIO_INPUT_COST_PER_1M_USD: "1.25"
+  OPENAI_AUDIO_OUTPUT_COST_PER_1M_USD: "5.00"
+
+services:
+  backend-api:
+    image: "${SINGULFIT_CANDIDATE_IMAGE:?Set the verified candidate image}"
+    environment: *launch-environment
+  worker-outbox:
+    image: "${SINGULFIT_CANDIDATE_IMAGE:?Set the verified candidate image}"
+    environment: *launch-environment
+  worker-ai:
+    image: "${SINGULFIT_CANDIDATE_IMAGE:?Set the verified candidate image}"
+    environment: *launch-environment
+  worker-automation:
+    image: "${SINGULFIT_CANDIDATE_IMAGE:?Set the verified candidate image}"
+    environment: *launch-environment
