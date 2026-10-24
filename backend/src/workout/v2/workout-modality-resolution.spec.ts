@@ -372,6 +372,9 @@ describe('Current-turn Understanding is the Workout modality source of truth', (
     },
   );
   const matrix: readonly [string, WorkoutModality][] = [
+    ['Sou avançado na academia, quero CrossFit', 'CROSSFIT'],
+    ['Sou avançado na musculação e quero CrossFit', 'CROSSFIT'],
+    ['Sou intermediário em corrida, quero CrossFit', 'CROSSFIT'],
     [
       'Quero CrossFit 4x, estou voltando agora e quero algo mais técnico',
       'CROSSFIT',

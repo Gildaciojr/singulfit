@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { affirmativePlanningText } from '../../conversation/understanding/planning-request-polarity.policy';
+import {
+  requestFactClauses,
+  type RequestFactClause,
+} from '../../context/profile-acquisition/request-fact-interpretation';
 import type { WorkoutModality } from './workout-planning-artifact.contract';
 
 export type RunningTransitionPermission = 'ALLOW' | 'DENY' | 'UNSPECIFIED';
@@ -60,8 +64,49 @@ const concepts: readonly [WorkoutModality, RegExp][] = [
   ['CARDIO_CONDITIONING', /\b(?:cardio|aerobic[oa])\b/u],
 ];
 
+/** Refine B3 evidence when a coordinated/relative span changes its speaker. */
+export function selfWorkoutEvidenceSpans(
+  clause: RequestFactClause,
+): readonly RequestFactClause[] {
+  let subject = clause.subject;
+  const own: RequestFactClause[] = [];
+  for (const span of normalize(clause.quote).split(
+    /(?=\b(?:e|ou|porque|enquanto|que|com)\b)|(?=\b(?:minha|meu|sua|seu)\s)/u,
+  )) {
+    const evidence = requestFactClauses(span)[0];
+    if (!evidence) continue;
+    // An object such as "comigo" does not make "ela treina comigo" a
+    // first-person assertion. Ask B3 about the grammatical subject span.
+    const subjectEvidence = requestFactClauses(
+      span.split(/\b(?:comigo|para mim|pra mim)\b/u)[0],
+    )[0];
+    if (subjectEvidence?.subject === 'THIRD_PARTY') subject = 'THIRD_PARTY';
+    else if (
+      !(subject === 'THIRD_PARTY' && /^\s*que\b/u.test(span)) &&
+      /\b(?:eu|sou|estou|me considero|meu nivel|minha experiencia|quero|preciso|gostaria|prefiro)\b/u.test(
+        span,
+      )
+    )
+      subject = 'SELF';
+    if (subject === 'SELF') own.push(evidence);
+  }
+  return Object.freeze(own);
+}
+
 export function currentWorkoutModality(
   text: string,
+): WorkoutModalityResolution {
+  return resolveWorkoutModality(text, true);
+}
+
+/** Historical V9 inputs keep their original first-mention interpretation. */
+export function legacyWorkoutModality(text: string): WorkoutModalityResolution {
+  return resolveWorkoutModality(text, false);
+}
+
+function resolveWorkoutModality(
+  text: string,
+  scopeRequest: boolean,
 ): WorkoutModalityResolution {
   let value = normalize(affirmativePlanningText(text));
   const permission = runningTransitionPermission(text);
@@ -86,6 +131,29 @@ export function currentWorkoutModality(
     /\bpara\s+(?:melhorar|complementar|ajudar|aprimorar)\b[^,;.!?]*(?=,|;|\.|!|\?|$)/gu,
     ' ',
   );
+  if (scopeRequest) {
+    const clauses = requestFactClauses(value).flatMap(selfWorkoutEvidenceSpans);
+    value = clauses.map((clause) => clause.quote).join(', ');
+    // A previous capability is context, not the head of a new request:
+    // "sou avançado na musculação, quero CrossFit". Keep the request and its
+    // subsequent qualifiers; a generic request without an exercise cannot
+    // manufacture a new modality or discard the existing interpretation.
+    for (let index = 0; index < clauses.length; index += 1) {
+      const clause = clauses[index].quote;
+      const anchor =
+        /\b(?:quero|preciso|gostaria|mont\w*|cri\w*|ger(?:e|ar|a|em)|faz(?:er)?|faca|prefiro)\b/u.exec(
+          clause,
+        );
+      if (!anchor) continue;
+      const requested = clause.slice(anchor.index);
+      if (!legacyWorkoutModality(requested).modality) continue;
+      value = [
+        requested,
+        ...clauses.slice(index + 1).map((item) => item.quote),
+      ].join(', ');
+      break;
+    }
+  }
   const matches = concepts
     .flatMap(([modality, pattern]) => {
       const match = pattern.exec(value);
@@ -116,10 +184,12 @@ export function currentWorkoutModality(
       modality = 'HOME_WORKOUT';
     else if (/\bacademia\b/u.test(value)) modality = 'GYM_STRENGTH';
   }
-  const requested =
-    /\b(?:quero|preciso|gostaria|mont\w*|cri\w*|faz(?:er)?|prefiro|na verdade)\b/u.test(
-      normalize(affirmativePlanningText(text)),
-    );
+  const requestPattern = scopeRequest
+    ? /\b(?:quero|preciso|gostaria|mont\w*|cri\w*|ger(?:e|ar|a|em)|faz(?:er)?|faca|prefiro|na verdade)\b/u
+    : /\b(?:quero|preciso|gostaria|mont\w*|cri\w*|faz(?:er)?|prefiro|na verdade)\b/u;
+  const requested = requestPattern.test(
+    scopeRequest ? value : normalize(affirmativePlanningText(text)),
+  );
   if (ambiguous) modality = null;
   const action: WorkoutModalityResolution['action'] = ambiguous
     ? 'AMBIGUOUS'

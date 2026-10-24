@@ -1,9 +1,14 @@
 import { declaredWorkoutProfileFacts } from './workout-declared-profile-facts';
-import { interpretRequestFacts } from '../../context/profile-acquisition/request-fact-interpretation';
+import {
+  interpretRequestFacts,
+  type RequestFactClause,
+} from '../../context/profile-acquisition/request-fact-interpretation';
 import { workoutEquipmentBaseline } from './workout-equipment-defaults';
 import {
   deterministicWorkoutModality,
   currentWorkoutModality,
+  legacyWorkoutModality,
+  selfWorkoutEvidenceSpans,
   runningTransitionPermission,
   type WorkoutModalityResolution,
 } from './workout-modality-resolution.service';
@@ -127,24 +132,44 @@ export class GenerateWorkoutPlanV2InputBuilder {
           experienceScopePolicy: 'MODALITY_V1' as const,
         })
       : currentRecognizedContext;
-    const legacyDeclared = {
-      ...source.declaredContext,
-      ...(await this.resolveDeclaredContext(
-        source.currentMessage,
-        source.declaredContext?.modalityResolution ?? supplied,
-        true,
-      )),
-    };
-    delete legacyDeclared.scheduledTrainingDays;
-    const legacyCurrent = source.recognizedContext
-      ? { ...source.recognizedContext }
-      : undefined;
-    if (legacyCurrent) delete legacyCurrent.scheduledTrainingDays;
-    const legacyV9RecognizedContext = this.recognizedContext(
-      legacyCurrent,
-      snapshot,
-      legacyDeclared,
-    );
+    const historicalResolution =
+      source.declaredContext?.modalityResolution ??
+      supplied ??
+      legacyWorkoutModality(source.currentMessage ?? '');
+    const currentResolution = recognizedContext.modalityResolution;
+    // Owned operations use their request identity, never legacyPrepared or its
+    // content hash. An input rejected by the historical ambiguity gate could
+    // not have admitted a legacy job with that same unresolved input. Omit only
+    // this unused projection; explicit legacy reads and unowned replay still
+    // run the original gate, and all other errors remain visible.
+    const unusedHistoricalAmbiguity =
+      Boolean(source.requestId) &&
+      historicalResolution.action === 'AMBIGUOUS' &&
+      recognizedContext.modality?.status === 'CONFIRMED' &&
+      currentResolution?.modality === recognizedContext.modality.value &&
+      (currentResolution.action === 'PLAN_REQUEST' ||
+        currentResolution.action === 'MODALITY_CHANGE');
+    let legacyV9RecognizedContext: WorkoutRecognizedContext | undefined;
+    if (!unusedHistoricalAmbiguity) {
+      const legacyDeclared = {
+        ...source.declaredContext,
+        ...(await this.resolveDeclaredContext(
+          source.currentMessage,
+          source.declaredContext?.modalityResolution ?? supplied,
+          true,
+        )),
+      };
+      delete legacyDeclared.scheduledTrainingDays;
+      const legacyCurrent = source.recognizedContext
+        ? { ...source.recognizedContext }
+        : undefined;
+      if (legacyCurrent) delete legacyCurrent.scheduledTrainingDays;
+      legacyV9RecognizedContext = this.recognizedContext(
+        legacyCurrent,
+        snapshot,
+        legacyDeclared,
+      );
+    }
 
     return Object.freeze({
       profileId,
@@ -155,7 +180,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
         }),
         userId: source.userId,
         legacyV9RecognizedContext:
-          legacyV9RecognizedContext.purpose === 'REPLACEMENT' &&
+          legacyV9RecognizedContext?.purpose === 'REPLACEMENT' &&
           !history.previousPlan
             ? { ...legacyV9RecognizedContext, purpose: 'CREATION' as const }
             : legacyV9RecognizedContext,
@@ -188,7 +213,11 @@ export class GenerateWorkoutPlanV2InputBuilder {
   ): Promise<WorkoutRecognizedContext> {
     if (!message && !supplied)
       return this.declaredContext(message, undefined, legacyV9);
-    const resolution = supplied ?? currentWorkoutModality(message ?? '');
+    const resolution =
+      supplied ??
+      (legacyV9
+        ? legacyWorkoutModality(message ?? '')
+        : currentWorkoutModality(message ?? ''));
     const declared = await Promise.resolve(
       this.declaredContext(message, resolution, legacyV9),
     );
@@ -488,15 +517,25 @@ export class GenerateWorkoutPlanV2InputBuilder {
   ): WorkoutRecognizedContext {
     if (!message?.trim()) return Object.freeze({});
     const text = this.normalize(message);
-    const profileFacts = legacyV9
-      ? declaredWorkoutProfileFacts(text)
-      : interpretRequestFacts(message).facts;
+    const interpreted = legacyV9 ? undefined : interpretRequestFacts(message);
+    const profileFacts =
+      interpreted?.facts ?? declaredWorkoutProfileFacts(text);
     const equipmentScope = profileFacts.equipmentScope;
     const modality = resolution
       ? (resolution.modality ?? undefined)
       : this.declaredModality(text);
     const environment = profileFacts.environment;
-    const experience = this.declaredExperience(text);
+    const legacyExperience = legacyV9
+      ? this.declaredExperience(text)
+      : undefined;
+    const experience = legacyV9
+      ? legacyExperience
+        ? Object.freeze({
+            status: 'CONFIRMED' as const,
+            value: legacyExperience,
+          })
+        : undefined
+      : this.scopedDeclaredExperience(interpreted?.clauses ?? [], modality);
     const objective = this.declaredObjective(text);
     const objectives = this.declaredObjectives(text);
     const muscleFocus = this.declaredMuscleFocus(text);
@@ -530,9 +569,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
           ? 'REPLACE_FREELY'
           : undefined,
       purpose: isFullPlanReplacementRequest(text) ? 'REPLACEMENT' : undefined,
-      experience: experience
-        ? Object.freeze({ status: 'CONFIRMED' as const, value: experience })
-        : undefined,
+      experience,
       objective: objective
         ? Object.freeze({ status: 'CONFIRMED' as const, value: objective })
         : undefined,
@@ -637,6 +674,93 @@ export class GenerateWorkoutPlanV2InputBuilder {
     if (/\b(intermediario|intermediaria)\b/u.test(text)) return 'INTERMEDIATE';
     if (/\b(avancado|avancada)\b/u.test(text)) return 'ADVANCED';
     return undefined;
+  }
+
+  private scopedDeclaredExperience(
+    clauses: readonly RequestFactClause[],
+    target: WorkoutModality | undefined,
+  ): WorkoutPlanningValue<WorkoutExperienceLevel> | undefined {
+    const affirmed = new Set<WorkoutExperienceLevel>();
+    const denied = new Set<WorkoutExperienceLevel>();
+    let firstMention: WorkoutExperienceLevel | undefined;
+    let scope: WorkoutModality | undefined;
+    let contradictory = false;
+    let uncertainScope = false;
+    const evidenceClauses = clauses.map((clause) => ({
+      ...clause,
+      spans: selfWorkoutEvidenceSpans(clause).map((evidence) => ({
+        evidence,
+        modality: currentWorkoutModality(evidence.quote).modality ?? undefined,
+      })),
+    }));
+    const mentionedModalities = new Set(
+      evidenceClauses.flatMap((clause) =>
+        clause.spans.flatMap((span) => (span.modality ? [span.modality] : [])),
+      ),
+    );
+    for (const clause of evidenceClauses) {
+      let correction = clause.correction;
+      // B3 supplies the evidence and speaker. Coordinated/relative spans can
+      // change speaker or modality inside that evidence; they cannot donate a
+      // level to a later request for a different activity.
+      const clauseModalities = [
+        ...new Set(
+          clause.spans.flatMap((span) =>
+            span.modality ? [span.modality] : [],
+          ),
+        ),
+      ];
+      const sharedScope =
+        clauseModalities.length === 1 ? clauseModalities[0] : undefined;
+      for (const { evidence, modality } of clause.spans) {
+        const span = evidence.quote;
+        scope = modality ?? sharedScope ?? scope;
+        const mentions = [
+          ...span.matchAll(
+            /\b(?:iniciante|comecando|nunca treinei|intermediari[oa]|avancad[oa])\b/gu,
+          ),
+        ];
+        if (!mentions.length || (target && scope && scope !== target)) continue;
+        if (correction || evidence.correction) {
+          affirmed.clear();
+          denied.clear();
+          firstMention = undefined;
+          contradictory = false;
+          uncertainScope = false;
+          correction = false;
+        }
+        uncertainScope ||= !scope && mentionedModalities.size > 1;
+        for (const mention of mentions) {
+          const level = this.declaredExperience(mention[0]);
+          if (!level) continue;
+          firstMention ??= level;
+          const before = span.slice(0, mention.index);
+          const after = span.slice((mention.index ?? 0) + mention[0].length);
+          const negated =
+            /\b(?:nao|nem|nunca)\b(?:\s+\w+){0,3}\s*$/u.test(before) ||
+            /^\s+(?:nao|nem)\b/u.test(after);
+          if (negated) {
+            contradictory ||= affirmed.has(level);
+            affirmed.delete(level);
+            denied.add(level);
+          } else {
+            contradictory ||= denied.has(level);
+            affirmed.add(level);
+          }
+        }
+      }
+    }
+    if (!firstMention) return undefined;
+    const confirmed = [...affirmed];
+    return Object.freeze({
+      status:
+        confirmed.length === 1 && !contradictory && !uncertainScope
+          ? 'CONFIRMED'
+          : 'REQUIRES_CONFIRMATION',
+      // A denied/conflicting value is evidence to clarify, never a confirmed
+      // capability or an invitation to fall back to an advanced saved level.
+      value: confirmed[0] ?? firstMention,
+    });
   }
 
   private declaredObjective(text: string): WorkoutObjective | undefined {
