@@ -1,4 +1,12 @@
-# Asaas Pix — candidato de produção, 11/11/2026
+# Asaas Pix — piloto publicado, 11/11/2026
+
+## Resultado publicado
+
+Publicado na VPS o backend `singulfit-backend:asaas-8f23a17`, revisão `8f23a17e679833202014cc2a938ad8bb8af44bc0`, e o checkout somente Pix. A chave oficial foi validada por GET na VPS e depois dentro da própria imagem candidata. Nenhuma credencial foi exibida ou enviada ao chat.
+
+O webhook produtivo foi criado no Asaas: `https://api.singulfit.com.br/api/v1/webhooks/asaas`, ID `2c7620fe-e131-4ae5-927a-892b69e4b365`. A API confirmou URL, habilitação e eventos configurados. Um evento não financeiro propositalmente ignorado comprovou resposta HTTP 200 com token correto, sem criar fatura ou ativação.
+
+O piloto continua limitado ao WhatsApp informado pelo proprietário. Na verificação final, esse número já tinha uma conta e assinatura ACTIVE; o teste com ele é de renovação e preserva o perfil. Um teste de primeiro cadastro/boas-vindas precisa de outro número controlado pelo proprietário e habilitado na lista. Nenhum pagamento ASAAS existia no banco ao fim da verificação. Pagamento real e entrega final no WhatsApp ainda dependem do teste pessoal do proprietário.
 
 ## Escopo
 
@@ -29,19 +37,28 @@ O override `backend/deploy/asaas-pilot.override.yml` acrescenta esse arquivo pri
 
 - Integração financeira PostgreSQL: 39 testes passaram no banco local exclusivo, com migrations reais completas e provedor HTTP controlado. Inclui fila durável, retry de consistência eventual, criação remota com resposta perdida, estornos parciais/totais e estorno antes da aprovação.
 - Suítes unitárias específicas de gateway, roteamento, isolamento, autenticação, PagBank e ambiente passaram. Logs ficam em `backend/coverage/asaas-production-unit.txt` e `asaas-final-repair.txt`; são execuções sobrepostas, não somar como testes únicos.
-- A regressão ampla inicial executou 6.801 testes aprovados e encontrou uma falha em um mock antigo de ConfigService vazio. O mock foi atualizado para um ConfigService real, sem afrouxar o bloqueio produtivo, e a suíte afetada foi repetida com sucesso. O log amplo inicial permanece preservado.
-- Backend TypeScript/build e frontend TypeScript/build passaram durante a preparação. O pacote deve ser construído a partir do commit, excluindo alterações locais anteriores de recuperação de senha e contato.
+- A regressão ampla final passou: **386 suítes e 6.803 testes aprovados**, com 421 testes ignorados por requisitos específicos de ambiente. O mock antigo de ConfigService foi corrigido para uma configuração real, sem afrouxar o bloqueio produtivo. Logs amplos inicial e final permanecem preservados.
+- Backend TypeScript/build e frontend TypeScript/build passaram. A imagem foi construída do commit exato, excluindo alterações locais anteriores de recuperação de senha e contato. O frontend final também passou na checagem de `tsconfig.app.json` antes do build.
 - Shell e Python do configurador privado passaram na verificação sintática, sem execução local de segredos. O script transferido também passou em `bash -n` na VPS.
 
-## Infraestrutura observada, sem corte realizado
+## Infraestrutura e corte executado
 
-Produção ainda está na imagem `singulfit-backend:rc-70fc5ac`, revisão `70fc5acb8ffdde01b9eb17bc8c273e86c9513cc5`. O frontend é servido de `/opt/singulfit/frontend/dist`; a API pública é `https://api.singulfit.com.br`. A localização `/` desse host encaminha à API em 3100; a localização especial Evolution em 3180 não captura a nova rota Asaas.
+Antes do corte, a produção estava em `singulfit-backend:rc-70fc5ac`, revisão `70fc5acb8ffdde01b9eb17bc8c273e86c9513cc5`. O frontend é servido de `/opt/singulfit/frontend/dist`; a API pública é `https://api.singulfit.com.br`. A localização `/` desse host encaminha à API em 3100; a localização especial Evolution em 3180 não captura a nova rota Asaas.
 
-Não foi criado webhook produtivo, feita cobrança real ou enviado WhatsApp nesta preparação. Na VPS foram criados somente a pasta/script auxiliar e o arquivo privado inserido pelo próprio usuário.
+O corte criou backup do PostgreSQL e do frontend, parou somente os quatro serviços da aplicação, comprovou `LEGACY_INFLIGHT_ZERO`, aplicou somente `20261111190000_asaas_provider`, iniciou os quatro serviços candidatos e comprovou API viva/revisão correta. PostgreSQL e outros projetos não foram reiniciados. Não foram criadas cobranças reais nem enviado WhatsApp pelo agente nesta etapa.
 
-A comparação de componentes encontrou diferenças de conteúdo entre seis componentes públicos da landing na VPS e a branch local, além de diferenças normais Windows/Linux em outros arquivos. Como o proprietário pediu preservar a landing, o pacote frontend precisa conservar os componentes públicos atuais do servidor e atualizar apenas o checkout e suas dependências necessárias. Não publicar cegamente o `frontend/dist` da árvore local, que também contém alterações pré-existentes de outro trabalho.
+- Backup do banco: `/opt/singulfit/backups/pre-asaas-8f23a17-20261111.dump`.
+- Backup do frontend: `/opt/singulfit/release-builds/asaas-pilot-20261111/frontend-before-8f23a17.tgz`.
+- Pasta operacional: `/opt/singulfit/release-builds/asaas-pilot-20261111`.
+- SHA-256 do pacote da imagem: `9ed279806ad5edb4a5395bf61f0aafc5f97727f541166b368fbfb3ce3267a847`.
+- SHA-256 do frontend publicado: `4de84adfb34f0d01bfe43fe726047110a37536b806003ddb5af4a1e2d52d6f81`.
+- SHA-256 do snapshot de preservação da landing: `44864bc399eb12ef4680a757c050cbb1f49e94ab776ad9003b2c3ca5dc244d99`.
 
-## Sequência do corte
+A comparação de componentes encontrou diferenças de conteúdo entre seis componentes públicos da landing na VPS e a branch local, além de diferenças normais Windows/Linux em outros arquivos. Para preservá-la, o pacote final foi montado a partir do commit e recebeu o snapshot atual dos componentes HowItWorks, Testimonials, Guarantee, Pricing, Header e Footer da VPS, antes de compilar. Os fontes ativos da landing no servidor não foram sobrescritos. O HTML foi trocado atomicamente e os ativos antigos foram mantidos. Não publicar cegamente um build da árvore local, que também contém alterações pré-existentes de outro trabalho: reproduzir o commit com o snapshot versionado por hash na pasta operacional.
+
+A conferência no navegador público mostrou plano Basic de R$ 29,90, cadastro, consentimentos inicialmente desmarcados e somente Pix disponível. Nenhum formulário foi preenchido ou enviado pelo agente.
+
+## Roteiro aplicado e próximo teste
 
 1. Construir e identificar imagem/backend e pacote/frontend, com hashes e fontes definidos. Confirmar preservação da landing. Verificar documentos vinculados ao checkout: ainda há referência ao CNPJ antigo, que o proprietário informou não possuir mais; isso precisa ser alinhado antes da divulgação pública, sem inventar dados pessoais.
 2. Validar a credencial de produção sem cobrança: CLI `dist/cli/asaas-configure-webhook.js --credentials-only`, usando o ambiente privado da imagem candidata. Nenhum segredo é impresso.
