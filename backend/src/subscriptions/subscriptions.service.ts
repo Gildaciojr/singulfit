@@ -274,6 +274,7 @@ export class SubscriptionsService {
       paymentId: string;
       providerPaymentId: string;
       refundedAt: Date;
+      provider?: PaymentProvider;
       amountSummary: {
         totalInCents: number;
         paidInCents: number;
@@ -296,7 +297,7 @@ export class SubscriptionsService {
       payment.invoiceId !== input.invoiceId ||
       payment.invoice.subscriptionId !== subscription.id ||
       payment.status !== PaymentStatus.REFUNDED ||
-      payment.provider !== PaymentProvider.PAGBANK ||
+      payment.provider !== (input.provider ?? PaymentProvider.PAGBANK) ||
       payment.providerPaymentId !== input.providerPaymentId ||
       !Number.isFinite(input.refundedAt.getTime()) ||
       !Number.isSafeInteger(amounts.totalInCents) ||

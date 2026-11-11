@@ -1,0 +1,14 @@
+# Append to the existing SingulFit compose files after the release gate.
+# The original env_file is preserved by Compose sequence merging.
+x-asaas-service: &asaas-service
+  image: "${SINGULFIT_CANDIDATE_IMAGE:?Set the verified candidate image}"
+  env_file:
+    - /opt/singulfit/backend/.env.asaas
+
+services:
+  backend-api: *asaas-service
+  worker-outbox: *asaas-service
+  worker-ai: *asaas-service
+  worker-automation: *asaas-service
+  migrate:
+    image: "${SINGULFIT_CANDIDATE_IMAGE:?Set the verified candidate image}"

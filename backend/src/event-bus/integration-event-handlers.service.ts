@@ -32,6 +32,7 @@ import { SubscriptionLifecycleService } from '../subscriptions/subscription-life
 import { CoachProactiveResponseService } from '../automation/coach-proactive-response.service';
 import { ConversationContinuationService } from '../conversation/runtime/conversation-continuation.service';
 import { AudioConversationService } from '../audio/audio-conversation.service';
+import { AsaasWebhookService } from '../webhooks/asaas-webhook.service';
 
 @Injectable()
 export class IntegrationEventHandlersService implements OnModuleInit {
@@ -55,9 +56,21 @@ export class IntegrationEventHandlersService implements OnModuleInit {
     private readonly continuations?: ConversationContinuationService,
     @Optional()
     private readonly audioConversation?: AudioConversationService,
+    @Optional()
+    private readonly asaasWebhookService?: AsaasWebhookService,
   ) {}
 
   onModuleInit(): void {
+    this.registry.register(
+      INTERNAL_EVENT.ASAAS_WEBHOOK_RECEIVED,
+      async (event) => {
+        if (!this.asaasWebhookService)
+          throw new Error('Asaas webhook handler unavailable');
+        await this.asaasWebhookService.processQueuedEvent(
+          this.requiredString(event.payload, 'webhookEventId'),
+        );
+      },
+    );
     this.registry.register(INTERNAL_EVENT.PAGBANK_WEBHOOK_RECEIVED, (event) =>
       this.processPagBankWebhook(event),
     );

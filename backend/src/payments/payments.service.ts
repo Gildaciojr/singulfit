@@ -222,9 +222,11 @@ export class PaymentsService {
     // A local clock expiry may precede delivery of a verified, timely provider approval.
     const timelyPixApprovalAfterLocalExpiry =
       payment.status === PaymentStatus.EXPIRED &&
-      payment.provider === PaymentProvider.PAGBANK &&
+      ((payment.provider === PaymentProvider.PAGBANK &&
+        payment.statusDetail === 'PIX expirado antes de nova cobrança') ||
+        (payment.provider === PaymentProvider.ASAAS &&
+          payment.statusDetail === 'ASAAS_PIX_EXPIRED')) &&
       payment.method === PaymentMethod.PIX &&
-      payment.statusDetail === 'PIX expirado antes de nova cobrança' &&
       payment.expiresAt !== null &&
       input.approvedAt <= payment.expiresAt;
     if (!timelyPixApprovalAfterLocalExpiry) {
@@ -272,7 +274,11 @@ export class PaymentsService {
       !Array.isArray(payment.metadata)
         ? payment.metadata
         : {};
-    const previous = metadata.pagbankRefund;
+    const refundKey =
+      payment.provider === PaymentProvider.ASAAS
+        ? 'asaasRefund'
+        : 'pagbankRefund';
+    const previous = metadata[refundKey];
     const previousAmount =
       typeof previous === 'object' &&
       previous !== null &&
@@ -293,7 +299,7 @@ export class PaymentsService {
         providerOrderId: input.providerOrderId,
         providerPaymentId: input.providerPaymentId,
         approvedAt: payment.approvedAt ?? input.approvedAt,
-        metadata: { ...metadata, pagbankRefund: { ...input.amountSummary } },
+        metadata: { ...metadata, [refundKey]: { ...input.amountSummary } },
       },
     });
     return { payment: updated, changed: true };

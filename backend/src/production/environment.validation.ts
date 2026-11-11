@@ -202,6 +202,58 @@ export function collectEnvironmentIssues(
 ): string[] {
   const issues: string[] = [];
   const production = text(environment.NODE_ENV) === 'production';
+  const pixProvider = text(environment.PAYMENTS_PIX_PROVIDER) || 'PAGBANK';
+  if (!['PAGBANK', 'ASAAS'].includes(pixProvider))
+    issues.push('PAYMENTS_PIX_PROVIDER inválido');
+  if (pixProvider === 'ASAAS' || text(environment.ASAAS_ENVIRONMENT)) {
+    const asaasMode = text(environment.ASAAS_ENVIRONMENT);
+    const key = text(environment.ASAAS_API_KEY);
+    const token = text(environment.ASAAS_WEBHOOK_TOKEN);
+    if (!['SANDBOX', 'PRODUCTION'].includes(asaasMode))
+      issues.push('ASAAS_ENVIRONMENT inválido');
+    if (
+      asaasMode === 'PRODUCTION' &&
+      (text(environment.ASAAS_PRODUCTION_ENABLED) !== 'true' ||
+        !key.startsWith('$aact_prod_'))
+    )
+      issues.push('Asaas produção exige habilitação e chave de produção');
+    if (asaasMode === 'SANDBOX') {
+      if (production || !key.startsWith('$aact_hmlg_'))
+        issues.push('Asaas Sandbox exige ambiente isolado e chave de teste');
+      try {
+        if (
+          new URL(text(environment.DATABASE_URL)).pathname !==
+          '/singulfit_asaas_sandbox'
+        )
+          issues.push('Asaas Sandbox exige banco exclusivo');
+      } catch {
+        issues.push('Asaas Sandbox exige banco exclusivo');
+      }
+    }
+    if (token.length < 32 || token.length > 255 || token === key)
+      issues.push(
+        'ASAAS_WEBHOOK_TOKEN exige segredo próprio de 32 a 255 caracteres',
+      );
+    if (
+      pixProvider === 'ASAAS' &&
+      text(environment.CREDIT_CARD_PAYMENTS_ENABLED) !== 'false'
+    )
+      issues.push('Asaas Pix exige CREDIT_CARD_PAYMENTS_ENABLED=false');
+    const rollout = text(environment.ASAAS_ROLLOUT_MODE) || 'OFF';
+    if (!['OFF', 'ALLOWLIST', 'GLOBAL'].includes(rollout))
+      issues.push('ASAAS_ROLLOUT_MODE inválido');
+    if (
+      rollout === 'GLOBAL' &&
+      text(environment.ASAAS_GLOBAL_AUTHORIZED) !== 'true'
+    )
+      issues.push('Asaas GLOBAL exige autorização explícita');
+    if (
+      rollout === 'ALLOWLIST' &&
+      !text(environment.ASAAS_ALLOWED_PHONES) &&
+      !text(environment.ASAAS_ALLOWED_USER_IDS)
+    )
+      issues.push('Asaas ALLOWLIST exige compradores piloto');
+  }
 
   if (production) {
     for (const key of REQUIRED_PRODUCTION_KEYS) {

@@ -106,6 +106,7 @@ export class PaymentSettlementService {
               paymentId: payment.id,
               providerPaymentId: canonicalPayment.providerPaymentId,
               refundedAt: new Date(),
+              provider,
               amountSummary: summary,
             },
           );

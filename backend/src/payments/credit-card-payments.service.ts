@@ -43,6 +43,7 @@ export class CreditCardPaymentsService {
   ) {}
 
   getPublicKey(): string {
+    this.assertEnabled();
     const publicKey = this.configService
       .get<string>('PAGBANK_PUBLIC_KEY')
       ?.trim();
@@ -60,6 +61,7 @@ export class CreditCardPaymentsService {
     userId: string,
     data: CreateCreditCardPaymentDto,
   ): Promise<CreditCardPaymentResponseDto> {
+    this.assertEnabled();
     const previous = await this.paymentsService.findIdempotentForUser(
       userId,
       data.idempotencyKey,
@@ -149,6 +151,17 @@ export class CreditCardPaymentsService {
     });
 
     return this.toResponse(updatedPayment);
+  }
+
+  private assertEnabled(): void {
+    if (
+      this.configService.get<string>('PAYMENTS_PIX_PROVIDER') === 'ASAAS' ||
+      this.configService.get<string>('CREDIT_CARD_PAYMENTS_ENABLED') === 'false'
+    ) {
+      throw new ServiceUnavailableException(
+        'Pagamento por cartão indisponível. Utilize Pix.',
+      );
+    }
   }
 
   private buildCustomer(user: {

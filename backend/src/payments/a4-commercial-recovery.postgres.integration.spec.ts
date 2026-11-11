@@ -19,6 +19,10 @@ import { PaymentsService } from './payments.service';
 import { PixPaymentsService } from './pix-payments.service';
 import { AsaasSandboxPaymentsService } from './asaas-sandbox-payments.service';
 import { AsaasSandboxWebhookController } from '../webhooks/asaas-sandbox-webhook.controller';
+import { AsaasGateway } from './asaas.gateway';
+import { AsaasPaymentsService } from './asaas-payments.service';
+import { AsaasWebhookService } from '../webhooks/asaas-webhook.service';
+import { WebhookEventsService } from '../webhooks/webhook-events.service';
 
 const asaasDatabaseUrl = process.env.SINGULFIT_ASAAS_DATABASE_URL;
 const databaseUrl = asaasDatabaseUrl ?? process.env.SINGULFIT_A4_DATABASE_URL;
@@ -134,6 +138,30 @@ const databaseUrl = asaasDatabaseUrl ?? process.env.SINGULFIT_A4_DATABASE_URL;
     });
     afterEach(async () => {
       jest.restoreAllMocks();
+      const ownPaymentIds = await db.payment.findMany({
+        where: { invoice: { subscriptionId } },
+        select: { providerPaymentId: true },
+      });
+      const ownHooks = await db.webhookEvent.findMany({
+        where: {
+          provider: 'ASAAS',
+          resourceId: {
+            in: ownPaymentIds.flatMap((p) =>
+              p.providerPaymentId ? [p.providerPaymentId] : [],
+            ),
+          },
+        },
+        select: { id: true },
+      });
+      await db.outboxEvent.deleteMany({
+        where: {
+          aggregateType: 'WEBHOOK_EVENT',
+          aggregateId: { in: ownHooks.map((hook) => hook.id) },
+        },
+      });
+      await db.webhookEvent.deleteMany({
+        where: { id: { in: ownHooks.map((hook) => hook.id) } },
+      });
       if (!userId) return;
       await db.outboxEvent.deleteMany({
         where: { payload: { path: ['userId'], equals: userId } },
@@ -154,6 +182,282 @@ const databaseUrl = asaasDatabaseUrl ?? process.env.SINGULFIT_A4_DATABASE_URL;
     afterAll(async () => {
       await db?.$disconnect();
     });
+
+    async function integratedAsaas() {
+      await db.payment.delete({ where: { id: paymentId } });
+      const chargeId = 'pay_' + randomUUID().replaceAll('-', '');
+      const customerId = 'cus_' + randomUUID().replaceAll('-', '');
+      const state = {
+        reference: '',
+        status: 'PENDING',
+        creates: 0,
+        value: 29.9,
+        refunds: [] as { status: string; value: number }[],
+        failCreationResponse: false,
+      };
+      const paymentDate = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'America/Sao_Paulo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(at);
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (resource, options) => {
+          const url = String(resource);
+          if (!url.startsWith('https://api-sandbox.asaas.com/v3/'))
+            throw new Error('Unexpected external request blocked');
+          if (url.includes('/customers?'))
+            return Response.json({ data: [], hasMore: false });
+          if (url.endsWith('/customers') && options?.method === 'POST')
+            return Response.json({ id: customerId });
+          if (url.endsWith('/payments') && options?.method === 'POST') {
+            state.creates++;
+            const payload = JSON.parse(options.body as string) as {
+              externalReference: string;
+            };
+            state.reference = payload.externalReference;
+            if (state.failCreationResponse)
+              throw new Error(
+                'Server accepted request but client lost response',
+              );
+            return Response.json({ id: chargeId });
+          }
+          if (url.includes('/payments?'))
+            return Response.json({
+              data: state.reference
+                ? [
+                    {
+                      id: chargeId,
+                      billingType: 'PIX',
+                      externalReference: state.reference,
+                    },
+                  ]
+                : [],
+              hasMore: false,
+            });
+          if (url.endsWith('/pixQrCode'))
+            return Response.json({
+              payload: '000201synthetic',
+              encodedImage: 'c3ludGhldGlj',
+              expirationDate: '2027-11-11 23:59:59',
+            });
+          if (url.endsWith('/payments/' + chargeId))
+            return Response.json({
+              id: chargeId,
+              customer: customerId,
+              externalReference: state.reference,
+              billingType: 'PIX',
+              value: state.value,
+              status: state.status,
+              paymentDate,
+              refunds: state.refunds,
+            });
+          throw new Error('Unexpected external request blocked');
+        });
+      const config = new ConfigService({
+        DATABASE_URL: databaseUrl,
+        NODE_ENV: 'test',
+        ASAAS_ENVIRONMENT: 'SANDBOX',
+        ASAAS_API_KEY: '$aact_hmlg_synthetic',
+        ASAAS_WEBHOOK_TOKEN: 'synthetic-asaas-webhook-secret-32-characters',
+      });
+      const prisma = db as unknown as PrismaService;
+      const gateway = new AsaasGateway(config);
+      const service = new AsaasPaymentsService(
+        prisma,
+        billing,
+        payments,
+        gateway,
+        settlement,
+      );
+      const webhook = new AsaasWebhookService(
+        config,
+        prisma,
+        new WebhookEventsService(prisma, config),
+        new EventBusService(prisma),
+        service,
+        gateway,
+      );
+      const input = { idempotencyKey: 'asaas-live-flow-' + randomUUID() };
+      async function notify(
+        action: string,
+        eventId = 'evt_' + randomUUID() + '&1',
+      ) {
+        const body = {
+          id: eventId,
+          event: action,
+          payment: { id: chargeId, value: 1 },
+        };
+        const result = await webhook.handle(
+          'synthetic-asaas-webhook-secret-32-characters',
+          body,
+        );
+        const saved = await db.webhookEvent.findUniqueOrThrow({
+          where: {
+            provider_eventKey: {
+              provider: 'ASAAS',
+              eventKey: 'SANDBOX:' + eventId,
+            },
+          },
+        });
+        return { saved, result, body };
+      }
+      return { state, service, webhook, input, notify, chargeId };
+    }
+
+    (asaasDatabaseUrl ? it : it.skip)(
+      'durably queues Asaas receipts, retries eventual consistency and activates once through the real service',
+      async () => {
+        const f = await integratedAsaas();
+        await f.service.create(userId, f.input);
+        await f.service.create(userId, f.input);
+        expect(f.state.creates).toBe(1);
+        const event = await f.notify('PAYMENT_RECEIVED');
+        expect(event.result).toMatchObject({
+          received: true,
+          queued: true,
+          duplicated: false,
+        });
+        const replay = await f.webhook.handle(
+          'synthetic-asaas-webhook-secret-32-characters',
+          event.body,
+        );
+        expect(replay).toMatchObject({ duplicated: true });
+        expect(
+          (await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } }))
+            .status,
+        ).toBe('OPEN');
+        await expect(
+          f.webhook.processQueuedEvent(event.saved.id),
+        ).rejects.toThrow('ASAAS_RECONCILIATION_FAILED');
+        expect(
+          (
+            await db.webhookEvent.findUniqueOrThrow({
+              where: { id: event.saved.id },
+            })
+          ).status,
+        ).toBe('FAILED');
+        f.state.status = 'RECEIVED';
+        await f.webhook.processQueuedEvent(event.saved.id);
+        await f.webhook.processQueuedEvent(event.saved.id);
+        expect(
+          (
+            await db.subscription.findUniqueOrThrow({
+              where: { id: subscriptionId },
+            })
+          ).status,
+        ).toBe('ACTIVE');
+        expect(
+          await db.outboxEvent.count({
+            where: {
+              eventType: 'SUBSCRIPTION_ACTIVATED',
+              aggregateId: invoiceId,
+            },
+          }),
+        ).toBe(1);
+        expect(
+          await db.auditLog.count({
+            where: { userId, action: 'PAYMENT_APPROVED' },
+          }),
+        ).toBe(1);
+      },
+    );
+
+    (asaasDatabaseUrl ? it : it.skip)(
+      'recovers a remote Asaas charge after response loss using GET only',
+      async () => {
+        const f = await integratedAsaas();
+        f.state.failCreationResponse = true;
+        await expect(f.service.create(userId, f.input)).rejects.toThrow(
+          'ASAAS_WRITE_OUTCOME_UNKNOWN',
+        );
+        await f.service.create(userId, f.input);
+        expect(f.state.creates).toBe(1);
+        expect(await db.payment.count({ where: { invoiceId } })).toBe(1);
+        expect(
+          (await db.payment.findFirstOrThrow({ where: { invoiceId } }))
+            .providerPaymentId,
+        ).toBe(f.chargeId);
+      },
+    );
+
+    (asaasDatabaseUrl ? it : it.skip)(
+      'reconciles partial and total Asaas refunds and cannot reactivate from a late receipt',
+      async () => {
+        const f = await integratedAsaas();
+        await f.service.create(userId, f.input);
+        f.state.status = 'RECEIVED';
+        await f.service.reconcile(f.chargeId);
+        f.state.refunds = [
+          { status: 'DONE', value: 1 },
+          { status: 'PENDING', value: 28.9 },
+        ];
+        const partial = await f.notify('PAYMENT_PARTIALLY_REFUNDED');
+        await f.webhook.processQueuedEvent(partial.saved.id);
+        expect(
+          (await db.payment.findFirstOrThrow({ where: { invoiceId } }))
+            .metadata,
+        ).toMatchObject({ asaasRefund: { refundedInCents: 100 } });
+        f.state.status = 'REFUNDED';
+        f.state.refunds = [
+          { status: 'DONE', value: 1 },
+          { status: 'DONE', value: 28.9 },
+        ];
+        const full = await f.notify('PAYMENT_REFUNDED');
+        await f.webhook.processQueuedEvent(full.saved.id);
+        expect(
+          (await db.payment.findFirstOrThrow({ where: { invoiceId } })).status,
+        ).toBe('REFUNDED');
+        expect(
+          (
+            await db.subscription.findUniqueOrThrow({
+              where: { id: subscriptionId },
+            })
+          ).status,
+        ).not.toBe('ACTIVE');
+        const late = await f.notify('PAYMENT_RECEIVED');
+        await f.webhook.processQueuedEvent(late.saved.id);
+        expect(
+          (
+            await db.subscription.findUniqueOrThrow({
+              where: { id: subscriptionId },
+            })
+          ).status,
+        ).not.toBe('ACTIVE');
+        expect(
+          await db.outboxEvent.count({
+            where: {
+              eventType: 'SUBSCRIPTION_ACTIVATED',
+              aggregateId: invoiceId,
+            },
+          }),
+        ).toBe(1);
+      },
+    );
+
+    (asaasDatabaseUrl ? it : it.skip)(
+      'receives a refund before approval without granting an unfunded cycle',
+      async () => {
+        const f = await integratedAsaas();
+        await f.service.create(userId, f.input);
+        f.state.status = 'REFUNDED';
+        f.state.refunds = [{ status: 'DONE', value: 29.9 }];
+        const event = await f.notify('PAYMENT_REFUNDED');
+        await f.webhook.processQueuedEvent(event.saved.id);
+        expect(
+          (await db.payment.findFirstOrThrow({ where: { invoiceId } })).status,
+        ).toBe('REFUNDED');
+        expect(
+          await db.outboxEvent.count({
+            where: {
+              eventType: 'SUBSCRIPTION_ACTIVATED',
+              aggregateId: invoiceId,
+            },
+          }),
+        ).toBe(0);
+      },
+    );
 
     (asaasDatabaseUrl ? it : it.skip)(
       'creates Pix through the sandbox service and accepts concurrent webhook receipts exactly once',

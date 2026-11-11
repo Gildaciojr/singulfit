@@ -179,7 +179,7 @@ describe('A4 commercial recovery: synthetic provider only', () => {
     const service = new CreditCardPaymentsService(
       billing as unknown as BillingService,
       payments as unknown as PaymentsService,
-      {} as ConfigService,
+      new ConfigService({}),
       provider,
       {} as PaymentSettlementService,
     );
