@@ -50,6 +50,7 @@ enum PaymentStatus {
 }
 
 enum PaymentProvider {
+  ASAAS
   PAGBANK
   MERCADO_PAGO
   MANUAL

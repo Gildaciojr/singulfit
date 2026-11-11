@@ -7,6 +7,7 @@ import { PagBankWebhookService } from './pagbank-webhook.service';
 import { WebhookEventsService } from './webhook-events.service';
 import { WebhookProcessorService } from './webhook-processor.service';
 import { WebhooksController } from './webhooks.controller';
+import { AsaasSandboxWebhookController } from './asaas-sandbox-webhook.controller';
 
 @Module({
   imports: [BillingModule, PagBankModule, PaymentsModule, SubscriptionsModule],
@@ -15,7 +16,7 @@ import { WebhooksController } from './webhooks.controller';
     PagBankWebhookService,
     WebhookProcessorService,
   ],
-  controllers: [WebhooksController],
+  controllers: [WebhooksController, AsaasSandboxWebhookController],
   exports: [
     WebhookEventsService,
     PagBankWebhookService,

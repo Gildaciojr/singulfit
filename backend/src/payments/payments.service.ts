@@ -40,6 +40,7 @@ export class PaymentsService {
     userId: string,
     key: string,
     method: PaymentMethod,
+    provider: PaymentProvider = PaymentProvider.PAGBANK,
   ) {
     const payment = await this.prisma.payment.findUnique({
       where: { idempotencyKey: key },
@@ -49,7 +50,7 @@ export class PaymentsService {
       payment &&
       (payment.invoice.subscription.userId !== userId ||
         payment.method !== method ||
-        payment.provider !== PaymentProvider.PAGBANK)
+        payment.provider !== provider)
     ) {
       throw new ConflictException(
         'Chave de idempotência já utilizada com outros parâmetros',
@@ -171,6 +172,19 @@ export class PaymentsService {
             providerPaymentId: canonicalPayment.providerPaymentId,
           },
         ],
+      },
+      include: paymentWithInvoice,
+    });
+  }
+
+  findAsaasPayment(canonical: CanonicalGatewayPayment) {
+    return this.prisma.payment.findFirst({
+      where: {
+        provider: PaymentProvider.ASAAS,
+        method: PaymentMethod.PIX,
+        externalReference: canonical.externalReference,
+        providerOrderId: canonical.providerOrderId,
+        providerPaymentId: canonical.providerPaymentId,
       },
       include: paymentWithInvoice,
     });

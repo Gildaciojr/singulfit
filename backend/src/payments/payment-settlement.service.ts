@@ -40,6 +40,23 @@ export class PaymentSettlementService {
   async settlePagBankPayment(
     canonicalPayment: CanonicalGatewayPayment,
   ): Promise<PaymentSettlementOutcome> {
+    return this.settlePayment(canonicalPayment, PaymentProvider.PAGBANK);
+  }
+
+  async settleAsaasPayment(
+    canonicalPayment: CanonicalGatewayPayment,
+  ): Promise<PaymentSettlementOutcome> {
+    return this.settlePayment(canonicalPayment, PaymentProvider.ASAAS);
+  }
+
+  private async settlePayment(
+    canonicalPayment: CanonicalGatewayPayment,
+    provider: PaymentProvider,
+  ): Promise<PaymentSettlementOutcome> {
+    const findPayment = () =>
+      provider === PaymentProvider.ASAAS
+        ? this.paymentsService.findAsaasPayment(canonicalPayment)
+        : this.paymentsService.findPagBankPayment(canonicalPayment);
     const summary = canonicalPayment.amountSummary;
     if (
       summary &&
@@ -66,8 +83,7 @@ export class PaymentSettlementService {
       );
     }
     if (refundProven && summary.refundedInCents === summary.totalInCents) {
-      const payment =
-        await this.paymentsService.findPagBankPayment(canonicalPayment);
+      const payment = await findPayment();
       if (!payment) return 'PAYMENT_NOT_FOUND';
       this.billingService.assertCanonicalSettlement(payment, canonicalPayment);
       return this.runSettlementTransaction(async (transaction) => {
@@ -117,8 +133,7 @@ export class PaymentSettlementService {
         canonicalPayment.status === 'REJECTED' ||
         canonicalPayment.status === 'CANCELED'
       ) {
-        const payment =
-          await this.paymentsService.findPagBankPayment(canonicalPayment);
+        const payment = await findPayment();
         if (!payment) return 'PAYMENT_NOT_FOUND';
         this.billingService.assertCanonicalSettlement(
           payment,
@@ -162,8 +177,7 @@ export class PaymentSettlementService {
       );
     }
 
-    const payment =
-      await this.paymentsService.findPagBankPayment(canonicalPayment);
+    const payment = await findPayment();
 
     if (!payment) {
       return 'PAYMENT_NOT_FOUND';
@@ -216,7 +230,7 @@ export class PaymentSettlementService {
               subscriptionId: payment.invoice.subscriptionId,
               invoiceId: payment.invoiceId,
               approvedAt: canonicalPayment.approvedAt as Date,
-              provider: PaymentProvider.PAGBANK,
+              provider,
               providerPaymentId: canonicalPayment.providerPaymentId,
               paymentMethod: payment.method,
             },
@@ -242,7 +256,7 @@ export class PaymentSettlementService {
             entityId: payment.id,
             metadata: {
               invoiceId: payment.invoiceId,
-              provider: PaymentProvider.PAGBANK,
+              provider,
               providerPaymentId: canonicalPayment.providerPaymentId,
               amount: payment.amount.toString(),
               currency: payment.currency,
@@ -262,7 +276,7 @@ export class PaymentSettlementService {
           entityId: payment.id,
           metadata: {
             invoiceId: payment.invoiceId,
-            provider: PaymentProvider.PAGBANK,
+            provider,
             providerPaymentId: canonicalPayment.providerPaymentId,
             amount: payment.amount.toString(),
             currency: payment.currency,
@@ -277,7 +291,7 @@ export class PaymentSettlementService {
               paymentId: payment.id,
               invoiceId: payment.invoiceId,
               userId: payment.invoice.subscription.userId,
-              provider: PaymentProvider.PAGBANK,
+              provider,
               providerPaymentId: canonicalPayment.providerPaymentId,
             },
           },
@@ -295,7 +309,7 @@ export class PaymentSettlementService {
             invoiceId: payment.invoiceId,
             paymentId: payment.id,
             planId: activation.subscription.planId,
-            provider: PaymentProvider.PAGBANK,
+            provider,
             cycleNumber: activation.cycleNumber,
             reactivated: activation.reactivated,
           },

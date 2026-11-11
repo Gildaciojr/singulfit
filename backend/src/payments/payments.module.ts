@@ -8,17 +8,21 @@ import { PaymentsController } from './payments.controller';
 import { PixPaymentsService } from './pix-payments.service';
 import { CreditCardPaymentsService } from './credit-card-payments.service';
 import { PaymentSettlementService } from './payment-settlement.service';
+import { AsaasSandboxPaymentsService } from './asaas-sandbox-payments.service';
+import { AsaasSandboxController } from './asaas-sandbox.controller';
 
 @Module({
   imports: [AuthModule, BillingModule, PagBankModule, SubscriptionsModule],
   providers: [
+    AsaasSandboxPaymentsService,
     PaymentsService,
     PixPaymentsService,
     CreditCardPaymentsService,
     PaymentSettlementService,
   ],
-  controllers: [PaymentsController],
+  controllers: [PaymentsController, AsaasSandboxController],
   exports: [
+    AsaasSandboxPaymentsService,
     PaymentsService,
     PixPaymentsService,
     CreditCardPaymentsService,

@@ -17,8 +17,11 @@ import type {
 import { PaymentSettlementService } from './payment-settlement.service';
 import { PaymentsService } from './payments.service';
 import { PixPaymentsService } from './pix-payments.service';
+import { AsaasSandboxPaymentsService } from './asaas-sandbox-payments.service';
+import { AsaasSandboxWebhookController } from '../webhooks/asaas-sandbox-webhook.controller';
 
-const databaseUrl = process.env.SINGULFIT_A4_DATABASE_URL;
+const asaasDatabaseUrl = process.env.SINGULFIT_ASAAS_DATABASE_URL;
+const databaseUrl = asaasDatabaseUrl ?? process.env.SINGULFIT_A4_DATABASE_URL;
 (databaseUrl ? describe : describe.skip)(
   'A4 checkout and settlement: exclusive local PostgreSQL, synthetic gateway',
   () => {
@@ -39,7 +42,10 @@ const databaseUrl = process.env.SINGULFIT_A4_DATABASE_URL;
       if (
         !['127.0.0.1', 'localhost'].includes(target.hostname) ||
         target.port !== '55473' ||
-        target.pathname !== '/singulfit_macro_consolidated_a2' ||
+        target.pathname !==
+          (asaasDatabaseUrl
+            ? '/singulfit_asaas_sandbox'
+            : '/singulfit_macro_consolidated_a2') ||
         target.search !== '?schema=public' ||
         target.username !== 'codex_a2'
       ) {
@@ -147,6 +153,202 @@ const databaseUrl = process.env.SINGULFIT_A4_DATABASE_URL;
     });
     afterAll(async () => {
       await db?.$disconnect();
+    });
+
+    (asaasDatabaseUrl ? it : it.skip)(
+      'creates Pix through the sandbox service and accepts concurrent webhook receipts exactly once',
+      async () => {
+        await db.payment.delete({ where: { id: paymentId } });
+        const chargeId = 'pay_' + randomUUID().replaceAll('-', '');
+        let reference = '';
+        let received = false;
+        const remoteCreates: string[] = [];
+        const transport = jest
+          .spyOn(globalThis, 'fetch')
+          .mockImplementation(async (resource, options) => {
+            const url = String(resource);
+            expect(url.startsWith('https://api-sandbox.asaas.com/v3/')).toBe(
+              true,
+            );
+            if (url.endsWith('/customers') && options?.method === 'POST') {
+              remoteCreates.push('customer');
+              return Response.json({ id: 'cus_synthetic' });
+            }
+            if (url.endsWith('/lean/payments') && options?.method === 'POST') {
+              const payload = JSON.parse(options.body as string) as {
+                externalReference: string;
+                value: number;
+              };
+              expect(payload.value).toBe(29.9);
+              reference = payload.externalReference;
+              remoteCreates.push('charge');
+              return Response.json({ id: chargeId });
+            }
+            if (url.endsWith('/pixQrCode'))
+              return Response.json({
+                payload: '000201synthetic',
+                encodedImage: 'c3ludGhldGlj',
+                expirationDate: '2099-12-31 23:59:59',
+              });
+            if (url.endsWith('/payments/' + chargeId))
+              return Response.json({
+                id: chargeId,
+                customer: 'cus_synthetic',
+                externalReference: reference,
+                billingType: 'PIX',
+                value: 29.9,
+                status: received ? 'RECEIVED' : 'PENDING',
+                paymentDate: new Intl.DateTimeFormat('sv-SE', {
+                  timeZone: 'America/Sao_Paulo',
+                  year: 'numeric',
+                  month: '2-digit',
+                  day: '2-digit',
+                }).format(at),
+              });
+            throw new Error('Unexpected external request blocked');
+          });
+        const config = new ConfigService({
+          DATABASE_URL: databaseUrl,
+          NODE_ENV: 'test',
+          ASAAS_SANDBOX_ENABLED: 'true',
+          ASAAS_SANDBOX_API_KEY: '$aact_hmlg_synthetic',
+          ASAAS_SANDBOX_WEBHOOK_TOKEN:
+            'synthetic-webhook-secret-at-least-32-characters',
+        });
+        const service = new AsaasSandboxPaymentsService(
+          config,
+          db as unknown as PrismaService,
+          billing,
+          payments,
+          settlement,
+        );
+        const input = { idempotencyKey: 'asaas-integration-' + randomUUID() };
+        const pix = await service.create(userId, input);
+        await service.create(userId, input);
+        expect(remoteCreates).toEqual(['customer', 'charge']);
+        expect(pix).toMatchObject({ invoiceId, provider: 'ASAAS' });
+        expect(
+          (await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } }))
+            .status,
+        ).toBe('OPEN');
+        const webhook = new AsaasSandboxWebhookController(config, service);
+        const body = {
+          id: 'evt_synthetic',
+          event: 'PAYMENT_RECEIVED',
+          payment: { id: chargeId, value: 1 },
+        };
+        await webhook.handle(
+          'synthetic-webhook-secret-at-least-32-characters',
+          body,
+        );
+        expect(
+          (await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } }))
+            .status,
+        ).toBe('OPEN');
+        received = true;
+        await Promise.all([
+          webhook.handle(
+            'synthetic-webhook-secret-at-least-32-characters',
+            body,
+          ),
+          webhook.handle(
+            'synthetic-webhook-secret-at-least-32-characters',
+            body,
+          ),
+        ]);
+        await webhook.handle(
+          'synthetic-webhook-secret-at-least-32-characters',
+          body,
+        );
+        expect(
+          (await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } }))
+            .status,
+        ).toBe('PAID');
+        expect(
+          (
+            await db.subscription.findUniqueOrThrow({
+              where: { id: subscriptionId },
+            })
+          ).status,
+        ).toBe('ACTIVE');
+        const events = await db.outboxEvent.findMany({
+          where: { payload: { path: ['userId'], equals: userId } },
+        });
+        expect(
+          events.filter(
+            (event) => event.eventType === 'SUBSCRIPTION_ACTIVATED',
+          ),
+        ).toHaveLength(1);
+        expect(
+          events.filter((event) => event.eventType === 'PAYMENT_APPROVED'),
+        ).toHaveLength(1);
+        expect(transport).toHaveBeenCalled();
+      },
+    );
+
+    it('settles repeated Asaas receipts once and keeps provider identity in the outbox', async () => {
+      const chargeId = 'pay_' + randomUUID().replaceAll('-', '');
+      canonical = {
+        ...canonical,
+        providerOrderId: chargeId,
+        providerPaymentId: chargeId,
+      };
+      await db.payment.update({
+        where: { id: paymentId },
+        data: {
+          provider: PaymentProvider.ASAAS,
+          providerOrderId: chargeId,
+          providerPaymentId: chargeId,
+        },
+      });
+      await expect(settlement.settlePagBankPayment(canonical)).resolves.toBe(
+        'PAYMENT_NOT_FOUND',
+      );
+      await Promise.all([
+        settlement.settleAsaasPayment(canonical),
+        settlement.settleAsaasPayment(canonical),
+      ]);
+      await expect(settlement.settleAsaasPayment(canonical)).resolves.toBe(
+        'ALREADY_PROCESSED',
+      );
+      expect(
+        (
+          await db.subscription.findUniqueOrThrow({
+            where: { id: subscriptionId },
+          })
+        ).status,
+      ).toBe('ACTIVE');
+      const events = await db.outboxEvent.findMany({
+        where: { payload: { path: ['userId'], equals: userId } },
+      });
+      expect(events).toHaveLength(2);
+      expect(
+        events.find((event) => event.eventType === 'PAYMENT_APPROVED')?.payload,
+      ).toMatchObject({ provider: 'ASAAS' });
+      expect(await db.auditLog.count({ where: { userId } })).toBe(2);
+    });
+
+    it('cannot use a different Asaas charge or reference to activate a local invoice', async () => {
+      const chargeId = 'pay_' + randomUUID().replaceAll('-', '');
+      await db.payment.update({
+        where: { id: paymentId },
+        data: {
+          provider: PaymentProvider.ASAAS,
+          providerOrderId: chargeId,
+          providerPaymentId: chargeId,
+        },
+      });
+      await expect(
+        settlement.settleAsaasPayment({
+          ...canonical,
+          providerOrderId: chargeId,
+          providerPaymentId: 'pay_other',
+        }),
+      ).resolves.toBe('PAYMENT_NOT_FOUND');
+      expect(
+        (await db.invoice.findUniqueOrThrow({ where: { id: invoiceId } }))
+          .status,
+      ).toBe('OPEN');
     });
 
     it('creates a new future PIX expiration, replays its key, and rejects a parallel different key', async () => {
