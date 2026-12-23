@@ -32,7 +32,9 @@ function model({ schema, payload }: { schema: string; payload: any }) {
       }),
     });
   const change =
-    /foi só um ovo|era um ovo, não dois|na real comi um ovo só/iu.exec(text);
+    /foi só um ovo|era um ovo, não dois|na real comi um ovo só|na real foi um ovo só/iu.exec(
+      text,
+    );
   if (change)
     return interpretation({
       consumption: 'UNKNOWN',
@@ -116,5 +118,62 @@ integration('B2: meal correction through the production message path', () => {
     ])
       log(`common: ${text}`, await h.say(u, text));
     expect(await active(u)).toEqual([]);
+  }, 60_000);
+});
+
+integration('B2: common customer', () => {
+  const run = async (mode: 'INTERNAL' | 'PRIMARY') => {
+    const h = await turnHarness(url!, { mode });
+    h.simulate(model);
+    return h;
+  };
+  const active = async (h: Awaited<ReturnType<typeof run>>) =>
+    (
+      await h.db.nutritionIntakeRecord.findMany({
+        where: { userId: h.commonId, kind: 'MEAL', voidedAt: null },
+        orderBy: { reportedAt: 'asc' },
+      })
+    ).map((row: any) => row.evidence.description ?? row.evidence.quote);
+
+  it('interpreted path: one active meal with one egg, also on redelivery', async () => {
+    const h = await run('PRIMARY');
+    try {
+      await h.say(h.commonId, 'almocei arroz, feijão e dois ovos');
+      const fix = await h.say(h.commonId, 'na real foi um ovo só');
+      await h.say(h.commonId, 'na real foi um ovo só', fix.messageId);
+      expect(await active(h)).toEqual(['almocei arroz, feijão e um ovo']);
+      const history = await h.say(h.commonId, 'o que comi hoje?');
+      expect(history.reply).toContain('arroz, feijão e um ovo');
+      expect(history.reply).not.toContain('dois ovos');
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
+
+  it('interpreted path: asks which meal before changing history', async () => {
+    const h = await run('PRIMARY');
+    try {
+      await h.say(h.commonId, 'almocei arroz, feijão e dois ovos');
+      await h.say(h.commonId, 'jantei pão e dois ovos');
+      const ask = await h.say(h.commonId, 'na real foi um ovo só');
+      expect(ask.reply).toContain('Qual refeição');
+      expect(await active(h)).toEqual([
+        'almocei arroz, feijão e dois ovos',
+        'jantei pão e dois ovos',
+      ]);
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
+
+  it('production configuration: the meal is NOT recorded', async () => {
+    const h = await run('INTERNAL');
+    try {
+      const turn = await h.say(h.commonId, 'almocei arroz, feijão e dois ovos');
+      expect(turn.modelCalls).toEqual([]);
+      expect(await active(h)).toEqual([]);
+    } finally {
+      await h.close();
+    }
   }, 60_000);
 });
