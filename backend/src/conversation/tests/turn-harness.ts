@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from '../../app.module';
+import { ProfileAcquisitionInternalRolloutService } from '../../context/profile-acquisition/profile-acquisition-internal-rollout.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OpenAIGateway } from '../../ai/openai.gateway';
 import { EvolutionInboundWorkerService } from '../../evolution/evolution-inbound-worker.service';
@@ -38,7 +39,13 @@ export function interpretation(extra: Record<string, unknown>) {
   };
 }
 
-export async function turnHarness(url: string) {
+export async function turnHarness(
+  url: string,
+  options: {
+    /** Production value is INTERNAL; PRIMARY puts the common user on the interpreted path. */
+    mode?: 'INTERNAL' | 'PRIMARY';
+  } = {},
+) {
   const internalId = randomUUID();
   const commonId = randomUUID();
   let simulated: Simulated = () => null;
@@ -47,7 +54,7 @@ export async function turnHarness(url: string) {
     DATABASE_URL: url,
     JWT_ACCESS_SECRET: 'synthetic-access-secret-synthetic-access',
     JWT_REFRESH_SECRET: 'synthetic-refresh-secret-synthetic-refresh',
-    CONVERSATION_RUNTIME_MODE: 'INTERNAL',
+    CONVERSATION_RUNTIME_MODE: options.mode ?? 'INTERNAL',
     CONVERSATION_RUNTIME_KILL_SWITCH: 'false',
     CONVERSATION_RUNTIME_CANARY_PERCENTAGE: '0',
     CONVERSATION_RUNTIME_INTERNAL_USER_IDS: internalId,
@@ -131,7 +138,12 @@ export async function turnHarness(url: string) {
   const clock: Record<string, number> = {};
 
   /** One inbound turn; delivery of the queued answer is marked as sent. */
-  async function say(userId: string, content: string, redeliverOf?: string) {
+  async function say(
+    userId: string,
+    content: string,
+    redeliverOf?: string,
+    at = new Date(),
+  ) {
     const messageId =
       redeliverOf ??
       (
@@ -142,7 +154,7 @@ export async function turnHarness(url: string) {
             type: 'TEXT',
             content,
             externalMessageId: randomUUID(),
-            timestamp: new Date(),
+            timestamp: at,
           } as any,
         })
       ).id;
@@ -203,12 +215,62 @@ export async function turnHarness(url: string) {
               externalMessageId: randomUUID(),
             },
           });
+          // What the delivery worker does: the profile question is now "asked".
+          await module
+            .get(ProfileAcquisitionInternalRolloutService, { strict: false })
+            .afterOutboundSent(row.id);
         },
       })),
     ];
   }
 
+  /** A complete training profile, so requests reach the real planner. */
+  async function seedTraining(userId: string) {
+    await db.fitnessProfile.create({
+      data: {
+        userId,
+        gender: 'MALE',
+        birthDate: new Date('1990-05-10'),
+        heightCm: 178,
+        currentWeightKg: 80,
+        targetWeightKg: 76,
+        activityLevel: 'MODERATE',
+        goal: 'WEIGHT_LOSS',
+      },
+    });
+    const at = new Date(Date.now() - 86_400_000);
+    const rows = [
+      ['TRAINING_MODALITY', 'TEXT', { textValue: 'GYM_STRENGTH' }],
+      ['TRAINING_EXPERIENCE', 'TEXT', { textValue: 'BEGINNER' }],
+      ['PHYSICAL_LIMITATIONS', 'TEXT_LIST', { textListValue: [] }],
+      ['WEEKLY_FREQUENCY', 'INTEGER', { integerValue: 3 }],
+      ['SESSION_DURATION_MINUTES', 'INTEGER', { integerValue: 45 }],
+      [
+        'AVAILABLE_TRAINING_DAYS',
+        'TEXT_LIST',
+        { textListValue: ['MONDAY', 'WEDNESDAY', 'SATURDAY'] },
+      ],
+    ] as const;
+    for (const [field, valueType, value] of rows)
+      await db.coachProfileFieldValue.create({
+        data: {
+          userId,
+          field,
+          valueType,
+          ...value,
+          status: 'CONFIRMED',
+          source: 'USER_REPORTED',
+          confirmationState: 'CONFIRMED',
+          confirmedAt: at,
+          definitionVersion: 1,
+          referenceDate: at,
+          operationKey: `seed:${userId}:${field}`,
+        } as any,
+      });
+  }
+
   return {
+    seedTraining,
     db,
     module,
     internalId,

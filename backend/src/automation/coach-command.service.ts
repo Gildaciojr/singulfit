@@ -209,6 +209,18 @@ export class CoachCommandService {
         })))
     )
       return false;
+    // The answer to an open profile question belongs to the profile flow,
+    // which resumes the original request with everything it carried.
+    if (
+      !existing &&
+      (await this.profileAcquisitionRollout?.answersActiveQuestion?.({
+        userId: input.userId,
+        conversationId: message.conversationId,
+        content: message.content,
+        receivedAt: message.timestamp,
+      }))
+    )
+      return false;
     // An independent commercial read belongs to the canonical backend query,
     // not to interpretation of a previous question. Historical replay stays above.
     if (
@@ -842,7 +854,10 @@ export class CoachCommandService {
       pending.status === 'ACTIONABLE' ||
       pending.status === 'EXPIRED' ||
       pending.status === 'COMPLETED' ||
-      exclusiveWorkoutRead;
+      exclusiveWorkoutRead ||
+      // Resuming a request after its profile answer goes back to the planner;
+      // "2 km" on its own is not something to interpret again.
+      !!input.planningContinuation;
     const runtimeDecision = bypassRuntime
       ? {
           source: 'LEGACY' as const,
