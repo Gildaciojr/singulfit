@@ -7,6 +7,22 @@ import { collectEnvironmentIssues } from '../production/environment.validation';
 import { RUNTIME_MODE } from '../production/runtime-mode';
 
 describe('Asaas checkout routing and configuration', () => {
+  it('routes restored Pix purchases to PagBank and enables its card public key', async () => {
+    const pagbank = { create: jest.fn().mockResolvedValue({ provider: 'PAGBANK' }) };
+    const asaas = { create: jest.fn() };
+    const config = new ConfigService({
+      PAYMENTS_PIX_PROVIDER: 'PAGBANK',
+      CREDIT_CARD_PAYMENTS_ENABLED: 'true',
+      ASAAS_ROLLOUT_MODE: 'OFF',
+      PAGBANK_PUBLIC_KEY: 'public-key-fixture',
+    });
+    const card = new CreditCardPaymentsService({} as never, {} as never, config, {} as never, {} as never);
+    const controller = new PaymentsController(pagbank as unknown as PixPaymentsService, card, asaas as unknown as AsaasPaymentsService, config);
+    await expect(controller.createPix({ userId: 'buyer' } as never, { idempotencyKey: 'restored-order' })).resolves.toEqual({ provider: 'PAGBANK' });
+    expect(pagbank.create).toHaveBeenCalledWith('buyer', { idempotencyKey: 'restored-order' });
+    expect(asaas.create).not.toHaveBeenCalled();
+    expect(controller.getCreditCardPublicKey()).toEqual({ publicKey: 'public-key-fixture' });
+  });
   it('routes the existing checkout endpoint exclusively to the selected Asaas provider', async () => {
     const pagbank = { create: jest.fn() };
     const asaas = {

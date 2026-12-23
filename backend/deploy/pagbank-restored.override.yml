@@ -1,0 +1,15 @@
+# Append after the Asaas pilot override; keep its credentials for reconciliation.
+x-pagbank: &pagbank
+  PAYMENTS_PIX_PROVIDER: PAGBANK
+  CREDIT_CARD_PAYMENTS_ENABLED: "true"
+  ASAAS_ROLLOUT_MODE: "OFF"
+  ASAAS_GLOBAL_AUTHORIZED: "false"
+services:
+  backend-api:
+    environment: *pagbank
+  worker-outbox:
+    environment: *pagbank
+  worker-ai:
+    environment: *pagbank
+  worker-automation:
+    environment: *pagbank

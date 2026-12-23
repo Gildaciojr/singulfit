@@ -1,5 +1,7 @@
 # Asaas Pix — piloto publicado, 11/11/2026
 
+> Estado histórico: o proprietário solicitou posteriormente a volta ao PagBank. Novas compras agora usam Pix e cartão PagBank; admissão Asaas OFF. Consulte `pagbank-restaurado.md` para configuração e evidências atuais.
+
 ## Resultado publicado
 
 Publicado na VPS o backend `singulfit-backend:asaas-8f23a17`, revisão `8f23a17e679833202014cc2a938ad8bb8af44bc0`, e o checkout somente Pix. A chave oficial foi validada por GET na VPS e depois dentro da própria imagem candidata. Nenhuma credencial foi exibida ou enviada ao chat.

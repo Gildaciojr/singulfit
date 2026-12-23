@@ -1146,7 +1146,7 @@ function PaymentMethodSelector({
   return (
     <div>
       <Label className="block leading-5">Forma de pagamento</Label>
-      <div className="mt-2 grid grid-cols-1 gap-2">
+      <div className="mt-2 grid grid-cols-2 gap-2">
         <button
           type="button"
           aria-pressed={paymentMethod === "PIX"}
@@ -1163,6 +1163,25 @@ function PaymentMethodSelector({
           </div>
           <p className="mt-1 text-xs leading-5 text-zinc-600">
             Geração instantânea com QR Code e copia e cola.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={paymentMethod === "CREDIT_CARD"}
+          onClick={() => onChange("CREDIT_CARD")}
+          className={`min-w-0 rounded-xl border p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 ${
+            paymentMethod === "CREDIT_CARD"
+              ? "border-emerald-800 bg-emerald-50 text-emerald-950 ring-1 ring-emerald-800"
+              : "border-zinc-200 bg-white text-zinc-700 hover:border-emerald-200"
+          }`}
+        >
+          <div className="flex items-center gap-2 text-sm font-black">
+            <CreditCard className="h-4 w-4" />
+            Cartão de Crédito
+          </div>
+          <p className="mt-1 text-xs leading-5 text-zinc-600">
+            Pagamento à vista com criptografia PagBank.
           </p>
         </button>
       </div>
