@@ -8,6 +8,13 @@ const integration = url ? describe : describe.skip;
 function model({ schema, payload }: { schema: string; payload: any }) {
   if (schema !== 'conversation_continuation_interpretation') return null;
   const text: string = payload.text;
+  if (/s[áa]bado/iu.test(text))
+    return interpretation({
+      action: 'INDEPENDENT',
+      consumption: 'UNKNOWN',
+      workoutEffect: 'GENERATE',
+      workoutRequestQuote: text,
+    });
   if (payload.pending?.kind === 'WORKOUT_CHOICE')
     return /hoje/iu.test(text)
       ? interpretation({
@@ -88,17 +95,27 @@ integration('B1: interpretation reaches the action', () => {
   );
 
   it.each([
-    ['academia hoje, corrida no sábado'],
-    ['musculação hoje, corrida no sábado'],
+    'academia hoje e corrida no sábado',
+    'musculação hoje, corrida no sábado',
     // not used to write the rule
-    ['hoje musculação e sábado correr'],
-  ])('internal: "%s" keeps both and asks which first', async (text) => {
-    const result = await h.say(h.internalId, text);
-    expect(result.reply).toContain('musculação (hoje)');
-    expect(result.reply).toContain('corrida (sábado)');
-    expect(result.reply).toContain('por qual começo?');
-    expect(await jobs(h.internalId)).toBe(0);
-  });
+    'hoje musculação e sábado correr',
+  ])(
+    'internal: "%s" reaches the planner whole, with no choice question',
+    async (text) => {
+      const planner: any = h.module.get(CoachPlanningExecutionService, {
+        strict: false,
+      });
+      const execute = jest.spyOn(planner, 'executeStructured');
+      const result = await h.say(h.internalId, text);
+      expect(result.reply).not.toContain('por qual começo');
+      expect(execute).toHaveBeenCalledWith(
+        h.internalId,
+        'WORKOUT',
+        expect.objectContaining({ currentMessage: text }),
+      );
+    },
+    60_000,
+  );
 
   it.each([
     'quero correr na rua, mas meu joelho dói',
@@ -118,8 +135,6 @@ integration('B1: interpretation reaches the action', () => {
 
   it.each([
     ['bora treinar', 'quero criar um novo'],
-    ['academia hoje, corrida no sábado', 'academia'],
-    ['academia hoje, corrida no sábado', 'começa pela musculação'],
   ])(
     'after "%s", "%s" reaches the planner',
     async (first, answer) => {

@@ -49,9 +49,7 @@ import {
   type ContinuationMeal,
 } from './conversation-continuation.contract';
 import {
-  datedModalities,
   nothingStarted,
-  whichModalityFirst,
   WORKOUT_CHOICE_QUESTION,
 } from './conversation-training-intent.policy';
 import { hasWorkoutEffectRefusal } from '../understanding/planning-request-polarity.policy';
@@ -288,21 +286,6 @@ export class ConversationContinuationService {
     if (isDailyMealRequest(message.content) || dailyQuery(message.content))
       return null;
     if (selfContainedNutritionRequest(message.content)) return null;
-    const modalities = datedModalities(message.content);
-    if (modalities)
-      return {
-        content: whichModalityFirst(modalities),
-        domain: 'WORKOUT',
-        pending: null,
-        next: continuation('WORKOUT_CHOICE', message.timestamp),
-        outcome: 'UNKNOWN',
-        evidence: {
-          requestedModalities: modalities.map((item) => ({
-            modality: item.modality,
-            day: item.day,
-          })),
-        },
-      };
     const followUp = readOnlyFollowUp(message.content);
     if (followUp) {
       const lookup = {
