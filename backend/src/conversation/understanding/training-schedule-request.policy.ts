@@ -17,7 +17,7 @@ const VOCABULARY = new Set(
     'hoje amanha segunda terca quarta quinta sexta sabado domingo feira',
     'crossfit academia musculacao corrida correr casa treino treinar',
     'sem equipamento equipamentos aparelhos so somente apenas com peso corpo',
-    'quero queria gostaria preciso fazer',
+    'quero queria gostaria preciso fazer treinos por favor pfv',
     'de da do na no em a o e ou um uma para pra',
   ]
     .join(' ')
@@ -49,7 +49,8 @@ export function trainingScheduleRequest(
   // A question about the schedule is not an order to create it.
   if (value.includes('?')) return null;
   const sessions: string[] = [];
-  for (const part of value.split(/\s*(?:[,;.]|\be\b)\s*/u).filter(Boolean)) {
+  const schedule = value.replace(/\b(?:por favor|pfv)\b\s*[,.]?/gu, '');
+  for (const part of schedule.split(/\s*(?:[,;.]|\be\b)\s*/u).filter(Boolean)) {
     // "em casa, so com o peso do corpo": no day of its own, same session.
     if (!sessions.length || part.match(DAY)) sessions.push(part);
     else sessions[sessions.length - 1] += ` e ${part}`;

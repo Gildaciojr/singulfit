@@ -6,6 +6,7 @@ describe('trainingScheduleRequest', () => {
     'hoje crossfit, amanhã em casa só com o peso do corpo',
     'academia hoje e corrida no sábado',
     'segunda musculação e quinta-feira corrida',
+    'por favor, crossfit hoje e academia amanhã',
   ])('"%s" asks for the sessions', (text) =>
     expect(trainingScheduleRequest(text)).toBe('SESSIONS'),
   );
