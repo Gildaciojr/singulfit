@@ -1,3 +1,8 @@
+import {
+  isCaveatedAbsence,
+  preferenceOnly,
+  restrictionStatement,
+} from '../dietary-statement.policy';
 import { isWorkoutCurrentPlanRead } from '../../workout/v2/workout-current-plan-read.policy';
 import { workoutEquipmentBaseline } from '../../workout/v2/workout-equipment-defaults';
 import { isNutritionCurrentPlanRead } from '../../diet/nutrition-current-plan-read.policy';
@@ -319,6 +324,28 @@ export class ProfileAnswerRecognizerService {
     const normalized = this.normalize(text);
     const noun = this.sensitiveNoun(field);
     if (!noun) return undefined;
+    const dietary =
+      field === CoachProfileAcquisitionField.ALLERGIES
+        ? 'ALLERGY'
+        : field === CoachProfileAcquisitionField.FOOD_INTOLERANCES
+          ? 'INTOLERANCE'
+          : null;
+    if (dietary) {
+      // Neither "as far as I know, no" nor a taste is a restriction.
+      if (isCaveatedAbsence(original) || preferenceOnly(original))
+        return Object.freeze([]);
+      const statement = restrictionStatement(original);
+      if (statement?.kind === dietary && statement.foods.length)
+        return Object.freeze(
+          statement.foods.map((item) => {
+            const code = this.normalize(item);
+            return dietary === 'INTOLERANCE' &&
+              (code === 'lactose' || code === 'gluten')
+              ? code.toUpperCase()
+              : item;
+          }),
+        );
+    }
     const absence = new RegExp(
       '^(?:eu )?(?:nao|nada|nenhuma?|nao (?:tenho|possuo)(?: nenhuma?)?)(?: ' +
         noun +
@@ -419,7 +446,9 @@ export class ProfileAnswerRecognizerService {
       case CoachProfileAcquisitionField.DESIRED_MEAL_COUNT:
         return this.integer(normalized, 'refeicoes?(?: (?:por|ao) dia)?');
       case CoachProfileAcquisitionField.SESSION_DURATION_MINUTES:
-        return this.duration(normalized) ?? quantityAnswer(normalized, 'MINUTES');
+        return (
+          this.duration(normalized) ?? quantityAnswer(normalized, 'MINUTES')
+        );
       case CoachProfileAcquisitionField.TRAINING_ENVIRONMENT:
         return this.trainingEnvironments(normalized)[0];
       case CoachProfileAcquisitionField.AVAILABLE_EQUIPMENT:
@@ -817,10 +846,16 @@ export class ProfileAnswerRecognizerService {
       });
       // Abbreviations ("seg, qua e sex") count only in a list of days, so a
       // verb such as "ter" is never read as Tuesday.
-      const abbreviations = [...value.matchAll(/\b(seg|ter|qua|qui|sex|sab|dom)\b/gu)];
+      const abbreviations = [
+        ...value.matchAll(/\b(seg|ter|qua|qui|sex|sab|dom)\b/gu),
+      ];
       if (abbreviations.length >= 2)
-        for (const [abbreviation] of clause.matchAll(/\b(?:seg|ter|qua|qui|sex|sab|dom)\b/gu))
-          days.add(order[names.findIndex((name) => name.startsWith(abbreviation))]);
+        for (const [abbreviation] of clause.matchAll(
+          /\b(?:seg|ter|qua|qui|sex|sab|dom)\b/gu,
+        ))
+          days.add(
+            order[names.findIndex((name) => name.startsWith(abbreviation))],
+          );
       return [...days];
     };
     // "não posso segunda; terça e quinta posso": denied days never enter.

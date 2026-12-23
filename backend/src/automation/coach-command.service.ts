@@ -195,6 +195,19 @@ export class CoachCommandService {
       });
       return true;
     }
+    // What the customer says about restrictions is recorded by the profile
+    // flow, never answered by interpretation of a previous topic.
+    if (
+      this.profileConsent &&
+      (this.profileConsent.accepts(message.content) ||
+        (await this.profileConsent.awaitsDietaryAnswer?.({
+          userId: input.userId,
+          conversationId: message.conversationId,
+          messageId: message.id,
+          referenceDate: message.timestamp,
+        })))
+    )
+      return false;
     // An independent commercial read belongs to the canonical backend query,
     // not to interpretation of a previous question. Historical replay stays above.
     if (
@@ -474,6 +487,15 @@ export class CoachCommandService {
     });
     if (!message) return false;
     if (this.profileConsent?.accepts(message.content)) return true;
+    if (
+      await this.profileConsent?.awaitsDietaryAnswer?.({
+        userId: input.userId,
+        conversationId: message.conversationId,
+        messageId: message.id,
+        referenceDate: message.timestamp,
+      })
+    )
+      return true;
     if (
       await this.resolveWorkoutSessionContinuation({
         userId: input.userId,
@@ -772,7 +794,14 @@ export class CoachCommandService {
     const profileContent =
       pending.status !== 'ACTIONABLE' &&
       pending.status !== 'COMPLETED' &&
-      this.profileConsent?.accepts(commandText)
+      this.profileConsent &&
+      (this.profileConsent.accepts(commandText) ||
+        (await this.profileConsent.awaitsDietaryAnswer?.({
+          userId: input.userId,
+          conversationId: message.conversation.id,
+          messageId: message.id,
+          referenceDate: message.timestamp,
+        })))
         ? await this.profileConsent.process({
             userId: input.userId,
             conversationId: message.conversation.id,

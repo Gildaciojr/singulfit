@@ -1,3 +1,9 @@
+import {
+  groundedChanges,
+  parseIntakeChanges,
+  type IntakeChange,
+} from './nutrition-intake-correction.policy';
+
 export interface IntakeEvidence {
   readonly kind: 'MEAL' | 'WATER_ADD' | 'WATER_TOTAL' | 'WATER_GOAL' | 'VOID';
   readonly day: 'TODAY' | 'YESTERDAY';
@@ -9,6 +15,8 @@ export interface IntakeEvidence {
   readonly plannedMeal?: boolean;
   readonly items?: readonly { foodQuote: string; quantityQuote: string }[];
   readonly date?: string | null;
+  /** CORRECT of a meal: what changes in the recorded meal. */
+  readonly changes?: readonly IntakeChange[];
 }
 
 /**
@@ -58,14 +66,26 @@ export function intakeEvidence(
   // batata") is the correction itself, not a refusal of it.
   if (
     action !== 'ADD' &&
-    /\b(?:nao|evite|sem|pare|nunca)\s+(?:(?:precisa|preciso|quero|queria|pode|podemos|deve|de|para|pra|o|a|os|as|me|voce|isso|esse|essa|esses|essas|meu|minha|registro|por favor|mais|ainda)\s+){0,4}(?:apag\w*|exclu\w*|corrig\w*|corrij\w*|retific\w*|remov\w*)\b/u.test(
+    /\b(?:nao|evite|sem|pare|nunca)\s+(?:(?:precisa|preciso|quero|queria|pode|podemos|deve|de|para|pra|o|a|os|as|me|voce|isso|esse|essa|esses|essas|meu|minha|registro|por favor|mais|ainda)\s+){0,4}(?:apag\w*|exclu\w*|corrig\w*|corrij\w*|retific\w*|remov\w*|cancel\w*|desfa\w*)\b/u.test(
       intent,
     )
   )
     return null;
-  if (action === 'DELETE' && !/\b(apag\w*|exclu\w*|remov\w*)\b/u.test(intent))
+  if (
+    action === 'DELETE' &&
+    !/\b(apag\w*|exclu\w*|remov\w*|cancel\w*|desfa\w*|desconsider\w*)\b/u.test(
+      intent,
+    )
+  )
     return null;
-  if (action === 'CORRECT' && !correctionCue(intent)) return null;
+  const changes = parseIntakeChanges(input.changes, text);
+  if (!changes) return null;
+  if (
+    action === 'CORRECT' &&
+    !correctionCue(intent) &&
+    !(input.kind === 'MEAL' && groundedChanges(changes, text))
+  )
+    return null;
   if (
     input.kind === 'WATER_GOAL' &&
     (!/\bminha meta\b/u.test(intent) ||
@@ -117,6 +137,7 @@ export function intakeEvidence(
       quote: input.quote,
       volumeMl: null,
       ...revision,
+      ...(action === 'CORRECT' && changes.length ? { changes } : {}),
       plannedMeal:
         input.plannedMeal === true && /\b(dieta|plano)\b/iu.test(input.quote),
       items: Array.isArray(input.items)

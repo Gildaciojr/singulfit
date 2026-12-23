@@ -12,7 +12,18 @@ import {
   isDailyMealRequest,
 } from '../understanding/daily-query.policy';
 import { Injectable, Optional } from '@nestjs/common';
-import { NutritionIntakeLedgerService } from '../../nutrition/nutrition-intake-ledger.service';
+import {
+  NutritionIntakeLedgerService,
+  recordedDescription,
+} from '../../nutrition/nutrition-intake-ledger.service';
+import {
+  foldIntake,
+  foodTokens,
+  MEAL_LABELS,
+  mealFoods,
+  mentionedMeal,
+} from '../../nutrition/nutrition-intake-correction.policy';
+import type { IntakeEvidence } from '../../nutrition/nutrition-intake-evidence.policy';
 import { MessageType, ScheduledMessageStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CurrentWorkoutPlanReaderService } from '../../workout/v2/current-workout-plan-reader.service';
@@ -53,6 +64,28 @@ const DAY_REQUEST: Readonly<Record<string, string>> = {
 };
 const SAFE_CONTEXT =
   'Pode me dizer a que mensagem você está respondendo? Ainda não tenho contexto suficiente para confirmar isso.';
+/** What the interpreter may see of a record. The provider boundary rejects any
+ * payload carrying `*Id` keys, so stored evidence is never forwarded as is. */
+function modelIntakeRecord(entry: {
+  id: string;
+  kind: string;
+  occurredAt: Date;
+  evidence: unknown;
+}) {
+  const evidence = record(entry.evidence) ? entry.evidence : {};
+  return {
+    id: entry.id,
+    kind: entry.kind,
+    occurredAt: entry.occurredAt.toISOString(),
+    evidence: {
+      description: recordedDescription(entry.evidence),
+      meal: typeof evidence.meal === 'string' ? evidence.meal : null,
+      volumeMl:
+        typeof evidence.volumeMl === 'number' ? evidence.volumeMl : null,
+    },
+  };
+}
+
 @Injectable()
 export class ConversationContinuationService {
   constructor(
@@ -273,6 +306,10 @@ export class ConversationContinuationService {
         return null;
       pending = null;
     }
+    if (pending?.continuation.kind === 'MEAL_CORRECTION_TARGET') {
+      const chosen = await this.chosenCorrection(userId, message, pending);
+      if (chosen) return chosen;
+    }
     const interpreted = this.intakeLedger
       ? await this.semantics.interpret(
           message.content,
@@ -284,13 +321,7 @@ export class ConversationContinuationService {
                   message.conversationId,
                   message.timestamp,
                 )
-              ).map((entry) => ({
-                id: entry.id,
-                kind: entry.kind,
-                occurredAt: entry.occurredAt.toISOString(),
-                evidence:
-                  entry.evidence as import('../../ai/conversation-ai.contract').ConversationAIValue,
-              }))
+              ).map(modelIntakeRecord)
             : [],
         )
       : await this.semantics.interpret(message.content, pending);
@@ -357,6 +388,11 @@ export class ConversationContinuationService {
         outcome: 'COMPLETED',
         evidence: { intakeClarification: true },
       };
+    if (
+      interpreted.intake?.kind === 'MEAL' &&
+      interpreted.intake.action === 'CORRECT'
+    )
+      return this.mealCorrection(userId, message, interpreted.intake, pending);
     if (
       interpreted.intake &&
       (interpreted.consumption === 'CONFIRMED' ||
@@ -710,6 +746,183 @@ export class ConversationContinuationService {
       },
     };
   }
+  private async activeMeals(
+    userId: string,
+    message: { conversationId: string; timestamp: Date },
+  ) {
+    const records = this.intakeLedger
+      ? await this.intakeLedger.recent(
+          userId,
+          message.conversationId,
+          message.timestamp,
+        )
+      : [];
+    return records.filter((entry) => entry.kind === 'MEAL');
+  }
+
+  private mealOf(evidence: unknown): keyof typeof MEAL_LABELS {
+    return record(evidence) && String(evidence.meal) in MEAL_LABELS
+      ? (evidence.meal as keyof typeof MEAL_LABELS)
+      : 'UNKNOWN';
+  }
+
+  /** The reply describes exactly what the write will save, or asks first. */
+  private async mealCorrection(
+    userId: string,
+    message: {
+      id: string;
+      content: string;
+      conversationId: string;
+      timestamp: Date;
+      replyToExternalMessageId: string | null;
+    },
+    intake: IntakeEvidence,
+    pending: PendingContinuation | null,
+  ): Promise<ContinuationReply> {
+    const meals = await this.activeMeals(userId, message);
+    let target = meals.find((entry) => entry.id === intake.targetRecordId);
+    const unchanged = (content: string): ContinuationReply => ({
+      content,
+      domain: 'NUTRITION',
+      pending: null,
+      next: null,
+      outcome: 'UNKNOWN',
+      evidence: {},
+    });
+    if (!target)
+      return unchanged(
+        'Não encontrei o registro que você quer corrigir, então não alterei nada. Qual refeição é?',
+      );
+    // Every recorded meal the words could refer to, on the same day.
+    const referents = (intake.changes ?? []).flatMap((change) =>
+      foodTokens(change.targetQuote ?? ''),
+    );
+    const day = target.occurredAt.toISOString().slice(0, 10);
+    let candidates = referents.length
+      ? meals.filter(
+          (entry) =>
+            entry.occurredAt.toISOString().slice(0, 10) === day &&
+            foodTokens(recordedDescription(entry.evidence)).some((token) =>
+              referents.includes(token),
+            ),
+        )
+      : [target];
+    const named = mentionedMeal(message.content);
+    if (named) {
+      const labelled = meals.filter(
+        (entry) => this.mealOf(entry.evidence) === named,
+      );
+      if (labelled.length === 1) {
+        target = labelled[0];
+        candidates = [target];
+      }
+    }
+    if (candidates.length > 1 && !message.replyToExternalMessageId) {
+      const options = candidates.map(
+        (entry) =>
+          `${MEAL_LABELS[this.mealOf(entry.evidence)]} (${mealFoods(recordedDescription(entry.evidence))})`,
+      );
+      return {
+        content: `Qual refeição devo corrigir: ${options.join(' ou ')}? Ainda não alterei nada.`,
+        domain: 'NUTRITION',
+        pending,
+        next: continuation('MEAL_CORRECTION_TARGET', message.timestamp),
+        outcome: 'UNKNOWN',
+        evidence: {
+          pendingCorrection: {
+            originMessageId: message.id,
+            intake: JSON.parse(JSON.stringify(intake)),
+            candidates: candidates.map((entry) => entry.id),
+          },
+        },
+      };
+    }
+    return this.appliedCorrection(target, { ...intake }, unchanged);
+  }
+
+  private appliedCorrection(
+    target: { id: string; evidence: unknown },
+    intake: IntakeEvidence & { originMessageId?: string },
+    unchanged: (content: string) => ContinuationReply,
+  ): ContinuationReply {
+    let merged: {
+      description: string;
+      meal?: string | null;
+      unchanged?: boolean;
+    } | null;
+    try {
+      merged = this.intakeLedger!.mergeMeal(target.evidence, intake);
+    } catch {
+      merged = null;
+    }
+    if (!merged || merged.unchanged) {
+      return unchanged(
+        `Não alterei o registro. O que exatamente devo mudar em "${mealFoods(recordedDescription(target.evidence))}"?`,
+      );
+    }
+    const label = MEAL_LABELS[this.mealOf({ meal: merged.meal })];
+    return {
+      content: `Atualizei o registro (${label}): ${mealFoods(merged.description)}. Não contei como outra refeição.`,
+      domain: 'NUTRITION',
+      pending: null,
+      next: null,
+      outcome: 'COMPLETED',
+      evidence: {
+        intake: JSON.parse(
+          JSON.stringify({ ...intake, targetRecordId: target.id }),
+        ),
+      },
+    };
+  }
+
+  private async chosenCorrection(
+    userId: string,
+    message: {
+      id: string;
+      content: string;
+      conversationId: string;
+      timestamp: Date;
+    },
+    pending: PendingContinuation,
+  ): Promise<ContinuationReply | null> {
+    const waiting = pending.pendingCorrection;
+    if (!waiting || !record(waiting.intake)) return null;
+    const ids = Array.isArray(waiting.candidates) ? waiting.candidates : [];
+    const candidates = (await this.activeMeals(userId, message))
+      .filter((entry) => ids.includes(entry.id))
+      .sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    const named = mentionedMeal(message.content);
+    const folded = foldIntake(message.content);
+    const ordinal = /\bprimeir[ao]\b/u.test(folded)
+      ? 0
+      : /\bsegund[ao]\b/u.test(folded)
+        ? 1
+        : null;
+    const matches = named
+      ? candidates.filter((entry) => this.mealOf(entry.evidence) === named)
+      : ordinal !== null && candidates[ordinal]
+        ? [candidates[ordinal]]
+        : [];
+    if (matches.length !== 1) return null;
+    const reply = this.appliedCorrection(
+      matches[0],
+      {
+        ...(waiting.intake as unknown as IntakeEvidence),
+        targetRecordId: matches[0].id,
+        originMessageId: String(waiting.originMessageId),
+      },
+      (content) => ({
+        content,
+        domain: 'NUTRITION',
+        pending,
+        next: null,
+        outcome: 'UNKNOWN',
+        evidence: {},
+      }),
+    );
+    return { ...reply, pending };
+  }
+
   private async mealReply(
     userId: string,
     description: string,

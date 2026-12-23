@@ -3,6 +3,11 @@ import { CoachProfileFieldRegistryService } from '../context/profile-acquisition
 import { ProfileAnswerRecognizerService } from '../context/profile-acquisition/profile-answer-recognizer.service';
 import type { ActivationOnboardingDietaryState } from './activation-onboarding.types';
 import { isSemanticFoodTerm } from '../context/food-preference-policy';
+import {
+  isCaveatedAbsence,
+  preferenceOnly,
+  restrictionStatement,
+} from '../context/dietary-statement.policy';
 
 /** Drafts use the canonical sensitive-field recognizer; nothing is confirmed by inference. */
 export class ActivationDietaryAnswersPolicy {
@@ -58,6 +63,46 @@ export class ActivationDietaryAnswersPolicy {
   }
 
   read(text: string): ActivationOnboardingDietaryState | null {
+    if (isCaveatedAbsence(text))
+      return {
+        ...this.empty(),
+        status: 'CONFIRMATION_PENDING',
+        specifiedCategories: /intoler/iu.test(text)
+          ? ['intolerances']
+          : ['allergies', 'intolerances', 'avoidedFoods', 'otherRestrictions'],
+        allergiesExplicit: !/intoler/iu.test(text),
+        absenceCaveat: true,
+      };
+    const taste = preferenceOnly(text);
+    if (taste)
+      return {
+        ...this.empty(),
+        status: 'CONFIRMATION_PENDING',
+        avoidedFoods: [taste.food],
+        rawRestrictions: [text.trim()],
+        specifiedCategories: taste.deniesAllergy
+          ? ['allergies', 'avoidedFoods']
+          : ['avoidedFoods'],
+        allergiesExplicit: taste.deniesAllergy,
+      };
+    const statement = restrictionStatement(text);
+    if (statement?.foods.length) {
+      const allergy = statement.kind === 'ALLERGY';
+      const names = this.recognize(
+        allergy ? Field.ALLERGIES : Field.FOOD_INTOLERANCES,
+        text,
+      );
+      if (names?.length && names.every((name) => isSemanticFoodTerm(name)))
+        return {
+          ...this.empty(),
+          status: 'CONFIRMATION_PENDING',
+          ...(allergy
+            ? { allergies: [...names], allergiesExplicit: true }
+            : { intolerances: [...names] }),
+          rawRestrictions: [text.trim()],
+          specifiedCategories: [allergy ? 'allergies' : 'intolerances'],
+        };
+    }
     const clean = text
       .trim()
       .replace(
@@ -215,6 +260,8 @@ export class ActivationDietaryAnswersPolicy {
         ? `restrições alimentares: ${draft.otherRestrictions.join(', ')}`
         : '',
     ].filter(Boolean);
+    if (draft.absenceCaveat && !draft.rawRestrictions.length)
+      return 'Entendi: até onde você sabe, não há alergias nem restrições. Confirma assim? Responda “sim” para confirmar ou diga o que devo corrigir. Se descobrir alguma, me avise.';
     return `Confirma que ${parts.length ? parts.join('; ') : draft.specifiedCategories.includes('intolerances') ? 'não tem intolerâncias alimentares' : 'não tem alergias ou restrições alimentares'}? Responda “sim” para confirmar ou diga o que devo corrigir.`;
   }
 

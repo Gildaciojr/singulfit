@@ -67,6 +67,8 @@ export interface ActivationOnboardingDietaryState {
     'allergies' | 'intolerances' | 'avoidedFoods' | 'otherRestrictions'
   >;
   allergiesExplicit: boolean;
+  /** "que eu saiba não": absence as far as the customer knows. */
+  absenceCaveat?: boolean;
   returnState: ActivationOnboardingState | null;
   /** Previously recorded allergies the user's absence answer would remove; asks before removing. */
   removalCandidates?: string[];

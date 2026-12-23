@@ -389,6 +389,9 @@ export class ConversationContinuationStore {
               : undefined,
           reportedContentEstimated:
             record(evidence) && evidence.estimated === true,
+          ...(record(evidence) && record(evidence.pendingCorrection)
+            ? { pendingCorrection: evidence.pendingCorrection }
+            : {}),
         }
       : null;
   }

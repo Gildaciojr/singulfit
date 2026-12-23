@@ -8,6 +8,7 @@ export const CONTINUATION_KINDS = {
   WORKOUT_DAY_QUERY: 'WORKOUT_DAY_QUERY',
   MEAL_COMPLETION_CHECK: 'MEAL_COMPLETION_CHECK',
   MEAL_CONTENT_REQUEST: 'MEAL_CONTENT_REQUEST',
+  MEAL_CORRECTION_TARGET: 'MEAL_CORRECTION_TARGET',
   HYDRATION_CHECK: 'HYDRATION_CHECK',
   GENERAL_FOLLOW_UP: 'GENERAL_FOLLOW_UP',
 } as const;
@@ -40,6 +41,8 @@ export interface PendingContinuation {
   readonly reportedContent?: string;
   readonly receiptMessageId?: string;
   readonly reportedContentEstimated?: boolean;
+  /** A meal change waiting for the customer to say which meal. */
+  readonly pendingCorrection?: Readonly<Record<string, unknown>>;
 }
 export type MealAdherence =
   | 'ALIGNED'

@@ -9,6 +9,34 @@ import {
   intakeNeedsClarification,
   intakeEvidence,
 } from './nutrition-intake-evidence.policy';
+import {
+  applyIntakeChanges,
+  foodTokens,
+  IntakeCorrectionError,
+  mealFoods,
+  type IntakeItem,
+} from './nutrition-intake-correction.policy';
+
+type StoredEvidence = Readonly<{
+  quote?: unknown;
+  description?: unknown;
+  items?: unknown;
+  meal?: unknown;
+}>;
+const stored = (value: unknown): StoredEvidence =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as StoredEvidence)
+    : {};
+
+/** What the record currently says was eaten. */
+export function recordedDescription(evidence: unknown): string {
+  const value = stored(evidence);
+  return typeof value.description === 'string'
+    ? value.description
+    : typeof value.quote === 'string'
+      ? value.quote
+      : '';
+}
 
 @Injectable()
 export class NutritionIntakeLedgerService {
@@ -60,9 +88,30 @@ export class NutritionIntakeLedgerService {
     });
     if (!source) throw new BadRequestException('INTAKE_SOURCE_NOT_OWNED');
     await transaction.$queryRaw`SELECT "id" FROM "messages" WHERE "id" = ${messageId} FOR UPDATE`;
-    const validated = intakeEvidence(evidence, source.content);
+    // A clarified correction keeps the words of the owned turn that asked it.
+    const { originMessageId } = stored(evidence) as {
+      originMessageId?: unknown;
+    };
+    const origin =
+      typeof originMessageId === 'string'
+        ? await transaction.message.findFirst({
+            where: {
+              id: originMessageId,
+              direction: 'INBOUND',
+              type: 'TEXT',
+              conversationId: source.conversationId,
+              conversation: { userId },
+              timestamp: { lte: source.timestamp },
+            },
+            select: { content: true },
+          })
+        : null;
+    if (typeof originMessageId === 'string' && !origin)
+      throw new BadRequestException('INTAKE_SOURCE_NOT_OWNED');
+    const words = origin?.content ?? source.content;
+    const validated = intakeEvidence(evidence, words);
     if (!validated) throw new BadRequestException('INTAKE_EVIDENCE_INVALID');
-    if (intakeNeedsClarification(validated, source.content))
+    if (intakeNeedsClarification(validated, words))
       throw new BadRequestException(
         'INTAKE_MULTIPLE_FACTS_REQUIRE_CLARIFICATION',
       );
@@ -98,6 +147,15 @@ export class NutritionIntakeLedgerService {
       if (validated.kind !== 'VOID' && validated.kind !== target.kind)
         throw new BadRequestException('INTAKE_REVISION_KIND_MISMATCH');
     }
+    const revised =
+      target && validated.kind === 'MEAL' && validated.action === 'CORRECT'
+        ? this.mergeMeal(target.evidence, validated)
+        : null;
+    const merged = revised && {
+      description: revised.description,
+      items: revised.items,
+      meal: revised.meal,
+    };
     const timezone = this.clock.timezone(
       source.conversation.user.preferences?.timezone,
     );
@@ -208,10 +266,10 @@ export class NutritionIntakeLedgerService {
         ? await this.plannedNutrition(
             userId,
             occurredAt,
-            validated.meal,
+            merged?.meal ?? validated.meal,
             validated.plannedMeal === true,
-            validated.items ?? [],
-            source.content,
+            merged?.items ?? validated.items ?? [],
+            merged ? mealFoods(merged.description) : words,
             timezone,
           )
         : null;
@@ -230,6 +288,7 @@ export class NutritionIntakeLedgerService {
         supersedesId: target?.id ?? null,
         evidence: {
           ...validated,
+          ...merged,
           provenance: 'USER_REPORTED',
           timeSource:
             validated.day === 'YESTERDAY' || validated.date
@@ -247,6 +306,57 @@ export class NutritionIntakeLedgerService {
         data: { voidedAt: source.timestamp },
       });
     return receipt;
+  }
+
+  /** Same merge the write performs, so the reply never promises other content. */
+  mergeMeal(
+    previous: unknown,
+    revision: NonNullable<ReturnType<typeof intakeEvidence>>,
+  ) {
+    const before = stored(previous);
+    const description = recordedDescription(previous);
+    const meal =
+      revision.meal && revision.meal !== 'UNKNOWN'
+        ? revision.meal
+        : (before.meal as typeof revision.meal);
+    const changes = revision.changes ?? [];
+    if (!changes.length) {
+      // Without a stated change, only a single food or a full restatement may
+      // replace the record; otherwise every recorded food is kept.
+      const restated = foodTokens(revision.quote);
+      if (
+        /,|\s(?:e|com|mais)\s/iu.test(mealFoods(description)) &&
+        !foodTokens(description).every((token) => restated.includes(token))
+      )
+        return {
+          description,
+          items: Array.isArray(before.items)
+            ? (before.items as IntakeItem[])
+            : [],
+          meal,
+          unchanged: true,
+        };
+      return {
+        description: revision.quote,
+        items: [...(revision.items ?? [])],
+        meal,
+      };
+    }
+    try {
+      return {
+        ...applyIntakeChanges(
+          description,
+          Array.isArray(before.items) ? (before.items as IntakeItem[]) : [],
+          changes,
+          revision.items ?? [],
+        ),
+        meal,
+      };
+    } catch (error) {
+      if (error instanceof IntakeCorrectionError)
+        throw new BadRequestException(error.message);
+      throw error;
+    }
   }
 
   private async plannedNutrition(

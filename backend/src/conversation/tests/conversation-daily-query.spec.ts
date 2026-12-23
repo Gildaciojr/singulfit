@@ -467,6 +467,19 @@ describe('ConversationDailyQueryService', () => {
       }),
     ).toContain('já passaram');
   });
+  it.each([
+    'o que devo comer hoje?',
+    // not used to write the reader
+    'que que eu tenho que comer hoje?',
+  ])('lists the planned day, not the intake record: %s', async (text) => {
+    const s = subject();
+    expect(s.service.accepts(text)).toBe(true);
+    const result = await s.service.answer({ ...s.input, text });
+    expect(result).toContain('Pelo seu plano, hoje');
+    expect(result).toContain('Almoço segunda');
+    expect(result).toContain('Jantar segunda');
+    expect(s.consumption.summarize).not.toHaveBeenCalled();
+  });
   it('does not invent missing times or a weekday from dayNumber', async () => {
     const s = subject();
     s.current.document.days[1].meals[0].suggestedTime = null;
