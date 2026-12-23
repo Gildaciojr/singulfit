@@ -973,6 +973,14 @@ describe('A1 incident recovery through the real planning engine, offline', () =>
         details: expect.objectContaining({ observed: cap + 60, maximum: cap }),
       }),
     );
+    expect(request.repair).toMatchObject({
+      phaseTimeCorrections: expect.arrayContaining([
+        expect.objectContaining({
+          removeAtLeastSeconds: 60,
+          phaseBudgetSeconds: cap,
+        }),
+      ]),
+    });
     expect(request.repair.instruction).toContain('Time budget:');
     expect(request.repair.instruction).not.toContain(
       'sets 1 per activity and 2-3 rounds',

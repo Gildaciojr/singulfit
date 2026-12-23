@@ -1,3 +1,4 @@
+import { WorkoutPostGenerationValidationError } from '../workout/v2/workout-planning-engine-v2.service';
 import { FitnessGoal, UserGoalType } from '@prisma/client';
 import type { CoachAdaptiveProfileCollectorService } from '../context/coach-adaptive-profile-collector.service';
 import type { CoachProfileSnapshotBuilder } from '../context/coach-profile-snapshot.builder';
@@ -378,6 +379,40 @@ describe('Pending goal confirmation planning flow', () => {
     expect(result.metadata.generationCompleted).toBe(false);
   });
 
+  it('returns the terminal workout rejection to the confirmed turn for durable delivery', async () => {
+    const test = setup({ consumption: 'CONTINUE' });
+    test.dispatcher.dispatchStructured.mockRejectedValueOnce(
+      new WorkoutPostGenerationValidationError({
+        status: 'INVALID',
+        issues: [],
+      }),
+    );
+    const confirmation = pending();
+    const result = await test.service.executeStructured('user-id', 'WORKOUT', {
+      conversationId: 'conversation-id',
+      messageId: 'consumer-message-id',
+      correlationId: 'consumer-message-id',
+      profileId: 'profile-id',
+      currentMessage: 'gere um treino',
+      referenceDate,
+      pendingGoalConfirmation: {
+        ...confirmation,
+        originalIntent: 'WORKOUT',
+        payload: {
+          ...confirmation.payload,
+          originalIntent: 'WORKOUT',
+          targetPlan: 'WORKOUT',
+        },
+      },
+    });
+    expect(result.responseRequired).toBe(true);
+    expect(result.pendingExecutionClaimToken).toBeTruthy();
+    expect(result.content).toContain('treino');
+    expect(result.dispatch?.generationCompleted).toBe(false);
+    expect(
+      test.pendingActions.releaseGoalContinuationExecution,
+    ).not.toHaveBeenCalled();
+  });
   it('releases a failed continuation without producing a terminal fallback and retries successfully', async () => {
     const test = setup({ consumption: 'CONTINUE' });
     const providerError = new Error('provider unavailable');

@@ -835,6 +835,33 @@ export class WorkoutPlanningEngineV2Service {
                 ...payload,
                 repair: {
                   originalDraft: initial.outputText,
+                  ...(definition.version >= 15 &&
+                  error.validation.issues.some(
+                    (issue) => issue.reason === 'DOSE_EXCEEDS_AUTHORED_BUDGET',
+                  )
+                    ? {
+                        phaseTimeCorrections: error.validation.issues.flatMap(
+                          (issue) => {
+                            const details = issue.details;
+                            if (
+                              issue.reason !== 'DOSE_EXCEEDS_AUTHORED_BUDGET' ||
+                              typeof details?.observed !== 'number' ||
+                              typeof details.maximum !== 'number'
+                            )
+                              return [];
+                            return [
+                              {
+                                phase: issue.path,
+                                removeAtLeastSeconds:
+                                  details.observed - details.maximum,
+                                phaseBudgetSeconds: details.maximum,
+                                rounds: details.repetitions ?? 1,
+                              },
+                            ];
+                          },
+                        ),
+                      }
+                    : {}),
                   validationIssues: error.validation.issues,
                   ...(publicTextFindings.length ? { publicTextFindings } : {}),
                   immutableFields: [
@@ -906,6 +933,9 @@ export class WorkoutPlanningEngineV2Service {
               'WORK_STRUCTURE_INVALID',
               'SUBSTITUTION_FUNCTION_MISMATCH',
               'SESSION_DURATION_EXCEEDED',
+              'SESSION_DURATION_UNCERTAIN',
+              'SESSION_CONTENT_TOO_SHORT',
+              'SESSION_CONTENT_TOO_LONG',
               'GYM_PRIMARY_WORK_MISSING',
               'GYM_PREPARATION_DOMINATES',
             ]);
@@ -942,7 +972,16 @@ export class WorkoutPlanningEngineV2Service {
                 ],
                 instruction: nativeRepairReference
                   ? 'For each reported native execution conflict, set only that activity prescription.execution to null. TIMED already owns its durationSeconds/workSeconds/rounds/recoverySeconds and ENDURANCE its durationMinutes. Preserve every other field exactly, including those native clocks, equipment, effort, metrics, activity keys and all other activities. Do not change a duration to match the conflicting redundant dose. Return the complete candidate; the backend checks this invariant and all original safety rules.'
-                  : 'Correct only the reported issues. Preserve all resolved constraints. Return the complete candidate.',
+                  : errors.some((issue) =>
+                        [
+                          'SESSION_DURATION_UNCERTAIN',
+                          'SESSION_CONTENT_TOO_SHORT',
+                          'SESSION_CONTENT_TOO_LONG',
+                          'SESSION_DURATION_EXCEEDED',
+                        ].includes(issue.code),
+                      )
+                    ? 'Repair the reported sessions within the original time budget. Include warmup, effort, rests, rounds and recovery. Use native timed doses where appropriate. Do not invent a pace or convert distance or repetitions to seconds. Keep modality, equipment, availability and safety constraints. Return the complete candidate for validation.'
+                    : 'Correct only the reported issues. Preserve all resolved constraints. Return the complete candidate.',
               },
             });
           }

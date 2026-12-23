@@ -1,3 +1,5 @@
+import { WorkoutPostGenerationValidationError } from '../workout/v2/workout-planning-engine-v2.service';
+import { WorkoutDraftCompilationError } from '../workout/v2/workout-v14.compiler';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { isWorkoutMutationRequest } from './workout-mutation-request.policy';
 import { describePlanningFailure, redactedStack } from './planning-failure-log';
@@ -399,7 +401,8 @@ export class CoachPlanningExecutionService {
       if (
         pendingExecutionClaimToken &&
         !dispatch.generationCompleted &&
-        dispatch.executor !== 'COMMERCIAL_LIMIT'
+        dispatch.executor !== 'COMMERCIAL_LIMIT' &&
+        !(intent === 'WORKOUT' && dispatch.workoutDisposition === 'BLOCKED')
       ) {
         throw new Error('PENDING_GOAL_CONTINUATION_GENERATION_INCOMPLETE');
       }
@@ -435,7 +438,12 @@ export class CoachPlanningExecutionService {
       if (
         pendingExecutionClaimToken &&
         runtime?.pendingGoalConfirmation &&
-        !commercialLimit
+        !commercialLimit &&
+        !(
+          intent === 'WORKOUT' &&
+          (error instanceof WorkoutPostGenerationValidationError ||
+            error instanceof WorkoutDraftCompilationError)
+        )
       ) {
         await this.releasePendingExecution(
           userId,
@@ -1434,7 +1442,10 @@ export class CoachPlanningExecutionService {
       routeSelection.workout !== 'V2' ||
       !preparation?.workoutGenerationInput ||
       !preparation.workoutProfileId ||
-      !canGenerateWorkout(preparation.decision, preparation.workoutMutationReady)
+      !canGenerateWorkout(
+        preparation.decision,
+        preparation.workoutMutationReady,
+      )
     )
       return;
     try {
