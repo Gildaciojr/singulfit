@@ -1,3 +1,4 @@
+import { trainingScheduleRequest } from '../conversation/understanding/training-schedule-request.policy';
 import { nothingStarted } from '../conversation/runtime/conversation-training-intent.policy';
 import { chunkWorkoutWhatsApp } from '../workout/v2/workout-whatsapp.chunker';
 import { Injectable, Optional } from '@nestjs/common';
@@ -898,27 +899,59 @@ export class CoachCommandService {
             }
           : pending.status === 'COMPLETED'
             ? { content: pending.content, responseRequired: true }
-            : runtimeDecision.source === 'CONVERSATION_RUNTIME'
-              ? { content: runtimeDecision.content, responseRequired: true }
-              : runtimeDecision.source === 'SAFE_RESPONSE'
+            : // Two alternatives: ask before any generation; the answer
+              // resumes this same request.
+              !input.planningContinuation &&
+                trainingScheduleRequest(commandText) === 'CHOICE'
+              ? await this.askModalityChoice(
+                  input.userId,
+                  message.id,
+                  message.timestamp,
+                )
+              : runtimeDecision.source === 'CONVERSATION_RUNTIME'
                 ? { content: runtimeDecision.content, responseRequired: true }
-                : runtimeDecision.source === 'PLANNING_HANDOFF'
-                  ? runtimeDecision.reason ===
-                    'PROFILE_ACQUISITION_REQUIRES_SINGLE_EXECUTION'
-                    ? await this.executeProfileAcquisitionHandoff({
-                        userId: input.userId,
-                        messageId: message.id,
-                        referenceDate: message.timestamp,
-                        originalRequestMessageId:
-                          input.planningContinuation?.originalRequestMessageId,
-                        profileAcquisition: runtimeDecision.profileAcquisition,
-                      })
+                : runtimeDecision.source === 'SAFE_RESPONSE'
+                  ? { content: runtimeDecision.content, responseRequired: true }
+                  : runtimeDecision.source === 'PLANNING_HANDOFF'
+                    ? runtimeDecision.reason ===
+                      'PROFILE_ACQUISITION_REQUIRES_SINGLE_EXECUTION'
+                      ? await this.executeProfileAcquisitionHandoff({
+                          userId: input.userId,
+                          messageId: message.id,
+                          referenceDate: message.timestamp,
+                          originalRequestMessageId:
+                            input.planningContinuation
+                              ?.originalRequestMessageId,
+                          profileAcquisition:
+                            runtimeDecision.profileAcquisition,
+                        })
+                      : await this.executePlanning({
+                          userId: input.userId,
+                          intent,
+                          planningDecision: runtimeDecision.planningDecision,
+                          workoutEffectAuthorization:
+                            input.workoutEffectAuthorization,
+                          conversationId: message.conversation.id,
+                          messageId: message.id,
+                          text: commandText,
+                          referenceDate: message.timestamp,
+                          profileId:
+                            message.conversation.user.fitnessProfile?.id,
+                          pendingGoalConfirmation:
+                            pending.status === 'ACTIONABLE'
+                              ? pending.context
+                              : undefined,
+                          suppressCurrentGoalResolution:
+                            pending.status === 'EXPIRED',
+                          originalRequestMessageId:
+                            input.planningContinuation
+                              ?.originalRequestMessageId,
+                        })
                     : await this.executePlanning({
-                        userId: input.userId,
-                        intent,
-                        planningDecision: runtimeDecision.planningDecision,
                         workoutEffectAuthorization:
                           input.workoutEffectAuthorization,
+                        userId: input.userId,
+                        intent,
                         conversationId: message.conversation.id,
                         messageId: message.id,
                         text: commandText,
@@ -932,26 +965,7 @@ export class CoachCommandService {
                           pending.status === 'EXPIRED',
                         originalRequestMessageId:
                           input.planningContinuation?.originalRequestMessageId,
-                      })
-                  : await this.executePlanning({
-                      workoutEffectAuthorization:
-                        input.workoutEffectAuthorization,
-                      userId: input.userId,
-                      intent,
-                      conversationId: message.conversation.id,
-                      messageId: message.id,
-                      text: commandText,
-                      referenceDate: message.timestamp,
-                      profileId: message.conversation.user.fitnessProfile?.id,
-                      pendingGoalConfirmation:
-                        pending.status === 'ACTIONABLE'
-                          ? pending.context
-                          : undefined,
-                      suppressCurrentGoalResolution:
-                        pending.status === 'EXPIRED',
-                      originalRequestMessageId:
-                        input.planningContinuation?.originalRequestMessageId,
-                    });
+                      });
     if (!planningResult.responseRequired) {
       return {
         handled: true,
@@ -1056,6 +1070,34 @@ export class CoachCommandService {
       duplicated: duplicatedAfterRace,
       intent,
     };
+  }
+
+  private async askModalityChoice(
+    userId: string,
+    messageId: string,
+    referenceDate: Date,
+  ): Promise<{
+    content: string;
+    responseRequired: boolean;
+    workoutDisposition?: 'BLOCKED';
+    pendingExecutionClaimToken?: string;
+  }> {
+    const clarification =
+      await this.profileAcquisitionRollout?.requestWorkoutClarification({
+        userId,
+        sourceMessageId: messageId,
+        referenceDate,
+        preselectedQuestion: {
+          selectedProfileField: 'TRAINING_MODALITY',
+          logicalTurn: 0,
+        },
+      });
+    if (
+      clarification?.questionCreated ||
+      clarification?.reason === 'QUESTION_ALREADY_ACTIVE'
+    )
+      return { content: '', responseRequired: false };
+    return this.blockedProfileClarification('WORKOUT');
   }
 
   private isUniqueConstraintViolation(error: unknown): boolean {

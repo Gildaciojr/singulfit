@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { CoachPlanningExecutionService } from '../../automation/coach-planning-execution.service';
+import { WorkoutPlanningEngineV2Service } from '../../workout/v2/workout-planning-engine-v2.service';
 import { interpretation, turnHarness } from './turn-harness';
 
 const url = process.env.CONVERSATION_CONTINUATION_INTEGRATION_DATABASE_URL;
@@ -12,6 +13,7 @@ const dated = existsSync(
 const datedIt = dated ? it : it.skip;
 
 const SESSIONS = 'quero um treino de academia hoje e um de corrida no sábado';
+const BARE = 'crossfit hoje e amanhã em casa sem equipamento';
 const SATURDAY = new Date('2026-12-26T12:00:00Z');
 const REFUSALS = [
   'não quero academia hoje nem corrida no sábado',
@@ -89,16 +91,6 @@ describe.each(['INTERNAL', 'PRIMARY'] as const)(
       );
 
       if (mode === 'PRIMARY') {
-        datedIt(
-          'two sessions without a verb reach the planner whole',
-          async () => {
-            const text = 'academia hoje e corrida no sábado';
-            const result = await h.say(h.commonId, text);
-            expect(planned()).toEqual([text]);
-            expect(result.reply).toContain('quantos km');
-          },
-          60_000,
-        );
         it('"bora treinar" asks whether to read or create', async () => {
           const result = await h.say(h.commonId, 'bora treinar');
           expect(result.reply).toContain('criar um treino novo?');
@@ -106,33 +98,99 @@ describe.each(['INTERNAL', 'PRIMARY'] as const)(
         }, 60_000);
       }
 
-      // Blocks that stop in planning/authorization (owned by Codex). `failing`
-      // passes while the block exists; remove the marker when it is fixed.
-      it.failing(
-        'BLOCK: "academia ou corrida" asks for the choice',
-        async () => {
-          const result = await h.say(
-            h.commonId,
-            'quero um treino de academia ou corrida',
-          );
-          expect(result.reply).toMatch(/modalidade|academia ou corrida/iu);
-          expect(result.reply).not.toContain('quantos km');
+      // Without the planner's dated support these end in its own failure (or an
+      // outbox idempotency conflict), so they run only once it is present.
+      datedIt.each([
+        BARE,
+        'hoje quero fazer crossfit e amanhã treinar em casa, só com o peso do corpo',
+      ])(
+        '"%s" reaches the planner once, with its own text and message',
+        async (text) => {
+          const result = await h.say(h.commonId, text);
+          const inbound = await h.db.message.findFirstOrThrow({
+            where: { content: text, conversation: { userId: h.commonId } },
+          });
+          expect(planned()).toEqual([text]);
+          expect(execute.mock.calls[0][1]).toBe('WORKOUT');
+          expect(execute.mock.calls[0][2].messageId).toBe(inbound.id);
+          expect(result.reply).not.toContain('com suas palavras');
         },
         60_000,
       );
-      if (mode === 'INTERNAL')
-        it.failing(
-          'BLOCK: two sessions without a verb are recognised',
-          async () => {
-            const result = await h.say(
-              h.commonId,
-              'academia hoje e corrida no sábado',
-            );
-            expect(result.reply).toContain('quantos km');
-          },
-          60_000,
+
+      datedIt(
+        'the generator boundary is reached exactly once',
+        async () => {
+          const generate = jest
+            .spyOn(
+              h.module.get(WorkoutPlanningEngineV2Service, { strict: false }),
+              'generateCandidate',
+            )
+            .mockRejectedValue(new Error('boundary reached'));
+          await h.say(h.commonId, BARE);
+          expect(generate).toHaveBeenCalledTimes(1);
+          generate.mockRestore();
+        },
+        60_000,
+      );
+
+      it('a bare schedule reaches the planner as a workout request', async () => {
+        await h.say(h.commonId, BARE);
+        expect(planned()).toEqual([BARE]);
+        expect(execute.mock.calls[0][1]).toBe('WORKOUT');
+      }, 60_000);
+
+      it('two alternatives ask for the choice before planning', async () => {
+        const result = await h.say(
+          h.commonId,
+          'quero um treino de academia ou corrida',
         );
-      else
+        expect(result.reply).toContain('como você pretende treinar');
+        expect(planned()).toEqual([]);
+      }, 60_000);
+
+      it('a refused schedule creates no training', async () => {
+        const result = await h.say(
+          h.commonId,
+          'não quero fazer crossfit hoje nem treinar em casa amanhã',
+        );
+        expect(await jobs()).toBe(0);
+        expect(
+          await h.db.workoutPlan.count({ where: { userId: h.commonId } }),
+        ).toBe(0);
+        expect(result.reply).not.toMatch(/recebi seu pedido|montando/iu);
+      }, 60_000);
+
+      datedIt.each([
+        ['crossfit hoje ou treino em casa amanhã?', 'crossfit'],
+        ['quero um treino de academia ou corrida', 'corrida'],
+      ])(
+        '"%s" asks before generating and "%s" resumes it once',
+        async (text, answer) => {
+          const asked = await h.say(h.commonId, text);
+          expect(asked.reply).toContain('como você pretende treinar');
+          expect(planned()).toEqual([]);
+          expect(await jobs()).toBe(0);
+          await h.say(h.commonId, answer);
+          expect(planned()).toEqual([text]);
+        },
+        60_000,
+      );
+
+      datedIt(
+        'two sessions without a verb are recognised',
+        async () => {
+          const text = 'academia hoje e corrida no sábado';
+          const result = await h.say(h.commonId, text);
+          expect(planned()).toEqual([text]);
+          expect(result.reply).toContain('quantos km');
+        },
+        60_000,
+      );
+
+      // Block in authorization (owned by Codex). `failing` passes while the
+      // block exists; remove the marker when it is fixed.
+      if (mode === 'PRIMARY')
         it.failing(
           'BLOCK: a wrong interpretation cannot authorise a refused request',
           async () => {
