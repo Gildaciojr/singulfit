@@ -1977,9 +1977,9 @@ describe('CoachPlanningExecutionService', () => {
           : null;
       };
       const fieldValue = jest.fn(
-        (query: { where: { createdAt?: unknown; status?: unknown } }) =>
+        (query: { where: { referenceDate?: unknown; status?: unknown } }) =>
           Promise.resolve(
-            query.where.createdAt
+            query.where.referenceDate
               ? options.answeredModality
                 ? { textValue: options.answeredModality }
                 : null
@@ -1993,7 +1993,11 @@ describe('CoachPlanningExecutionService', () => {
       const cycle = jest
         .fn()
         .mockResolvedValue(
-          options.confirmedForRequest ? { id: 'cycle-id' } : null,
+          options.answeredModality
+            ? { answeredAt: new Date('2026-10-20T12:03:00Z') }
+            : options.confirmedForRequest
+              ? { id: 'cycle-id' }
+              : null,
         );
       Object.defineProperty(service, 'prisma', {
         value: {
@@ -2141,19 +2145,18 @@ describe('CoachPlanningExecutionService', () => {
         originalRequestMessageId: 'original-request-id',
       });
       await s.run();
-      expect(s.message).toHaveBeenCalledWith(
+      expect(s.cycle).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: {
-            id: 'original-request-id',
-            conversation: { userId: 'user-id' },
-          },
+          where: expect.objectContaining({
+            origin: { endsWith: ':original-request-id' },
+          }),
         }),
       );
       expect(s.fieldValue).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
             userId: 'user-id',
-            createdAt: { gt: new Date('2026-10-20T12:00:00Z') },
+            referenceDate: new Date('2026-10-20T12:03:00Z'),
           }),
         }),
       );

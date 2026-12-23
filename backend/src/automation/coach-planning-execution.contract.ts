@@ -61,6 +61,7 @@ export interface CoachPlanningExecutionResult {
   readonly content: string;
   readonly responseRequired: boolean;
   readonly pendingExecutionClaimToken?: string;
+  readonly clarificationField?: 'TRAINING_MODALITY';
   readonly profileAcquisitionContext?: ProfileAcquisitionConversationContext;
   readonly selectedSource: CoachPlanningSelectedSource;
   readonly decision: ConversationGoalDecision | null;

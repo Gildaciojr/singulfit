@@ -609,12 +609,18 @@ export class CoachPlanningExecutionService {
       executor: 'FAILURE_FALLBACK' as const,
       generationCompleted: false,
       fallbackApplied: false,
-      workoutDisposition: 'BLOCKED' as const,
+      workoutDisposition:
+        error instanceof WorkoutModalityQuestion
+          ? ('CLARIFICATION' as const)
+          : ('BLOCKED' as const),
     });
     const unavailable = this.unavailableReasoning('PRODUCTION_FAILED').state;
     return Object.freeze({
       content: dispatch.content,
       responseRequired: true,
+      ...(error instanceof WorkoutModalityQuestion
+        ? { clarificationField: 'TRAINING_MODALITY' as const }
+        : {}),
       selectedSource: 'WORKOUT_V2' as const,
       decision: null,
       nutritionReasoning: null,
@@ -1114,19 +1120,22 @@ export class CoachPlanningExecutionService {
     runtime: CoachPlanningRuntimeContext | undefined,
   ): Promise<WorkoutModality | null> {
     if (!this.prisma || !runtime?.originalRequestMessageId) return null;
-    const original = await this.prisma.message.findFirst({
+    const cycle = await this.prisma.coachProfileAcquisitionCycle.findFirst({
       where: {
-        id: runtime.originalRequestMessageId,
-        conversation: { userId },
+        userId,
+        field: CoachProfileAcquisitionField.TRAINING_MODALITY,
+        origin: { endsWith: ':' + runtime.originalRequestMessageId },
+        status: { in: ['ANSWERED', 'COMPLETED'] },
+        answeredAt: { not: null },
       },
-      select: { timestamp: true },
+      orderBy: { answeredAt: 'desc' },
+      select: { answeredAt: true },
     });
-    if (!original) return null;
+    if (!cycle?.answeredAt) return null;
     const answered = await this.prisma.coachProfileFieldValue.findFirst({
       where: {
         userId,
         field: CoachProfileAcquisitionField.TRAINING_MODALITY,
-        isActive: true,
         status: CoachProfileValueStatus.CONFIRMED,
         source: {
           in: [
@@ -1134,7 +1143,7 @@ export class CoachPlanningExecutionService {
             CoachProfileValueSource.USER_CONFIRMED,
           ],
         },
-        createdAt: { gt: original.timestamp },
+        referenceDate: cycle.answeredAt,
       },
       orderBy: { createdAt: 'desc' },
       select: { textValue: true },

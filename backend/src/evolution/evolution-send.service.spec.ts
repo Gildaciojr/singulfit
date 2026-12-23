@@ -1,3 +1,12 @@
+import { CoachProfileAcquisitionField } from '@prisma/client';
+import { CoachProfileFieldRegistryService } from '../context/profile-acquisition/coach-profile-field-registry.service';
+import { ProfileAnswerRecognizerService } from '../context/profile-acquisition/profile-answer-recognizer.service';
+import { ProfileQuestionSpecificationService } from '../context/profile-acquisition/profile-question.service';
+import { weeklyProgramFixture } from '../workout/v2/workout-weekly-program.fixtures';
+import { compileWorkoutWeeklyProgram } from '../workout/v2/workout-weekly-program.compiler';
+import { WorkoutPlanV2Validator } from '../workout/v2/workout-plan-v2.validator';
+import { WorkoutPlanV2Formatter } from '../workout/v2/workout-plan-v2.formatter';
+import { qualityPlan } from '../workout/v2/workout-quality.fixtures';
 import { BadGatewayException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OutboundMessageStatus } from '@prisma/client';
@@ -94,6 +103,72 @@ describe('EvolutionSendService', () => {
       current,
     };
   }
+
+  it.each([
+    ['academia', 'GYM_STRENGTH', 'GYM_BEGINNER'],
+    ['crossfit', 'CROSSFIT', 'CROSSFIT'],
+    ['treino em casa', 'HOME_WORKOUT', 'HOME'],
+    ['quero corrida', 'RUNNING', 'RUNNING'],
+  ] as const)(
+    'sends the formatted %s plan once when delivery is replayed after acknowledgement',
+    async (reply, modality, scenario) => {
+      const registry = new CoachProfileFieldRegistryService();
+      const question = new ProfileQuestionSpecificationService(
+        registry,
+      ).forCycle(
+        CoachProfileAcquisitionField.TRAINING_MODALITY,
+        'MODALITY_CONFIRMATION_GYM_STRENGTH',
+      );
+      const answer = new ProfileAnswerRecognizerService(
+        registry,
+      ).recognizeModalityPrompt(question, reply);
+      expect(answer.value).toBe(modality);
+      const f = weeklyProgramFixture(scenario);
+      expect(f.strategy.modality).toBe(answer.value);
+      const candidate = compileWorkoutWeeklyProgram(
+        JSON.stringify(f.program),
+        f.context,
+        f.strategy,
+        f.blueprint,
+        f.blueprint.requestText,
+        { circuitDosePolicy: 'PRESERVE_AUTHORED_V1' },
+      );
+      const validation = new WorkoutPlanV2Validator().validate(
+        candidate,
+        f.context,
+        f.strategy,
+        true,
+        true,
+        true,
+        true,
+        true,
+        15,
+      );
+      expect(validation.issues.filter((i) => i.severity === 'ERROR')).toEqual(
+        [],
+      );
+      const text = new WorkoutPlanV2Formatter()
+        .format({
+          ...qualityPlan(),
+          ...candidate,
+          strategy: f.strategy,
+          validation,
+        })
+        .join('\n');
+      const test = createSubject();
+      test.current.content = text;
+      test.prisma.outboundMessage.updateMany.mockImplementation(() => {
+        test.current.status = OutboundMessageStatus.SENT;
+        return Promise.resolve({ count: 1 });
+      });
+      await test.service.sendText(test.current.id);
+      await test.service.sendText(test.current.id);
+      expect(test.gateway.sendText).toHaveBeenCalledTimes(1);
+      expect(test.gateway.sendText).toHaveBeenCalledWith(
+        expect.objectContaining({ text }),
+      );
+    },
+  );
 
   it('claims in a short transaction and sends outside it', async () => {
     const subject = createSubject();

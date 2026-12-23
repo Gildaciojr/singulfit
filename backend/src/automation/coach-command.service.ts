@@ -1076,6 +1076,14 @@ export class CoachCommandService {
                 sourceMessageId: input.messageId,
                 referenceDate: input.referenceDate,
                 originalRequestMessageId: input.originalRequestMessageId,
+                ...(execution.clarificationField
+                  ? {
+                      preselectedQuestion: {
+                        selectedProfileField: execution.clarificationField,
+                        logicalTurn: 0,
+                      },
+                    }
+                  : {}),
                 conversationContext: execution.profileAcquisitionContext,
               })
             : await this.profileAcquisitionRollout.requestProductiveClarification(
