@@ -24,7 +24,10 @@ import { AUDIO_UNAVAILABLE_SOURCE } from '../audio/audio-notice.constants';
 import { UNSUPPORTED_MESSAGE_SOURCE } from '../evolution/unsupported-message.policy';
 import { ORDERED_TURN_TERMINATED_SOURCE } from '../event-bus/ordered-turn-termination';
 import { WORKOUT_GENERATION_ACK_SOURCE } from './workout-generation-acknowledgement';
-import { EvolutionGateway } from '../evolution/evolution.gateway';
+import {
+  EvolutionGateway,
+  EvolutionSendError,
+} from '../evolution/evolution.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SubscriptionAccessService } from '../subscriptions/subscription-access.service';
@@ -642,10 +645,11 @@ export class AutomationService {
           };
         }
 
+        const protectWorkout = this.isRequestedWorkout(current.context);
         if (
           current.status === ScheduledMessageStatus.SENDING &&
-          current.leaseExpiresAt &&
-          current.leaseExpiresAt > at
+          (protectWorkout ||
+            (current.leaseExpiresAt && current.leaseExpiresAt > at))
         ) {
           return {
             shouldSend: false as const,
@@ -1193,7 +1197,11 @@ export class AutomationService {
             attempts: {
               increment: 1,
             },
-            leaseExpiresAt: new Date(at.getTime() + 60_000),
+            // A lost HTTP response cannot distinguish delivery from a lost request.
+            // Persist the fence before POST so even a worker crash cannot replay it.
+            leaseExpiresAt: protectWorkout
+              ? null
+              : new Date(at.getTime() + 60_000),
           },
           include: {
             automationRule: true,
@@ -1230,6 +1238,15 @@ export class AutomationService {
         text: claimed.message.content,
       });
     } catch (error: unknown) {
+      const rejectedBeforeAcceptance =
+        error instanceof EvolutionSendError &&
+        [400, 401, 403, 404, 422, 429].includes(error.providerStatus ?? 0);
+      if (
+        this.isRequestedWorkout(claimed.message.context) &&
+        !rejectedBeforeAcceptance
+      ) {
+        throw error;
+      }
       await this.prisma.scheduledMessage.updateMany({
         where: {
           id: claimed.message.id,
@@ -1265,6 +1282,16 @@ export class AutomationService {
         automationRule: true,
       },
     });
+  }
+
+  private isRequestedWorkout(context: Prisma.JsonValue): boolean {
+    return (
+      typeof context === 'object' &&
+      context !== null &&
+      !Array.isArray(context) &&
+      context.source === 'WHATSAPP_COACH_COMMAND' &&
+      (context.intent === 'WORKOUT' || context.intent === 'BOTH')
+    );
   }
 
   private async persistSuccessfulSend(

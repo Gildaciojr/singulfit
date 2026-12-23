@@ -1,3 +1,4 @@
+import { EvolutionSendError } from '../evolution/evolution.gateway';
 import { BadGatewayException, ForbiddenException } from '@nestjs/common';
 import {
   CoachProfileAcquisitionCycleStatus,
@@ -390,7 +391,7 @@ describe('AutomationService', () => {
         data: { status: ScheduledMessageStatus };
       }) => {
         const message = get(input.where.id);
-        message.status = input.data.status;
+        Object.assign(message, input.data);
         return Promise.resolve(message);
       },
     );
@@ -402,7 +403,7 @@ describe('AutomationService', () => {
         const message = get(input.where.id);
         if (message.status !== input.where.status)
           return Promise.resolve({ count: 0 });
-        message.status = input.data.status;
+        Object.assign(message, input.data);
         return Promise.resolve({ count: 1 });
       },
     );
@@ -437,7 +438,9 @@ describe('AutomationService', () => {
       const at = new Date('2026-06-10T12:05:00Z');
       subject.evolutionGateway.sendText
         .mockResolvedValueOnce({ externalMessageId: 'part-0-external' })
-        .mockRejectedValueOnce(new Error('part-1-failed'))
+        .mockRejectedValueOnce(
+          new EvolutionSendError('part-1-failed', true, 429),
+        )
         .mockResolvedValue({ externalMessageId: 'sent' });
       await subject.service.sendScheduledMessage('part-0', at);
       await expect(
@@ -460,6 +463,41 @@ describe('AutomationService', () => {
       expect(subject.messages.every((item) => item.status === 'SENT')).toBe(
         true,
       );
+    },
+  );
+
+  it.each(['lost-http-response', 'lost-database-ack'] as const)(
+    'never repeats an accepted workout part after %s, replay past the normal lease',
+    async (failure) => {
+      const subject = orderedDelivery();
+      const received: string[] = [];
+      const at = new Date('2026-06-10T12:05:00Z');
+      subject.evolutionGateway.sendText.mockImplementation(
+        async ({ text }: { text: string }) => {
+          received.push(text);
+          if (failure === 'lost-http-response')
+            throw new EvolutionSendError('response lost', true);
+          return { externalMessageId: 'accepted-part' };
+        },
+      );
+      if (failure === 'lost-database-ack') {
+        for (let i = 0; i < 3; i++)
+          subject.prisma.scheduledMessage.updateMany.mockRejectedValueOnce(
+            new Error('database unavailable'),
+          );
+      }
+      await expect(
+        subject.service.sendScheduledMessage('part-0', at),
+      ).rejects.toThrow();
+      const later = new Date(at.getTime() + 600_000);
+      await subject.service.sendScheduledMessage('part-0', later);
+      await subject.service.sendScheduledMessage('part-1', later);
+      expect(received).toEqual(['Part 0']);
+      expect(subject.messages[0]).toMatchObject({
+        status: 'SENDING',
+        leaseExpiresAt: null,
+      });
+      expect(subject.messages[1].status).toBe('PENDING');
     },
   );
 
