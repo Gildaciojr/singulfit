@@ -69,6 +69,12 @@ export interface BuiltWorkoutPlanV2Input {
   readonly profileId: string;
 }
 
+export class WorkoutModalityQuestion extends BadRequestException {
+  constructor() {
+    super('Qual modalidade de treino voc� prefere?');
+  }
+}
+
 @Injectable()
 export class GenerateWorkoutPlanV2InputBuilder {
   constructor(
@@ -1113,9 +1119,16 @@ export class GenerateWorkoutPlanV2InputBuilder {
     return value > 0 && value <= 500 ? value : null;
   }
 
+  private reportsPain(text: string): boolean {
+    if (/\b(dor|doendo)\b/u.test(text)) return true;
+    return /\bdoi\b/u.test(
+      text.replace(/\b(?:nao|nem)\s+(?:me\s+)?doi\b/gu, ''),
+    );
+  }
+
   private safetySignals(text: string): readonly WorkoutSafetyFlag[] {
     const flags: WorkoutSafetyFlag[] = [];
-    if (/\b(dor|doendo)\b/u.test(text)) flags.push('ACUTE_PAIN');
+    if (this.reportsPain(text)) flags.push('ACUTE_PAIN');
     if (/\bfebre\b/u.test(text)) flags.push('FEVER');
     if (/\b(mal estar|muito mal|indisposto|indisposta)\b/u.test(text))
       flags.push('SIGNIFICANT_MALAISE');
@@ -1135,7 +1148,10 @@ export class GenerateWorkoutPlanV2InputBuilder {
   private movementConstraints(
     text: string,
   ): readonly WorkoutMovementConstraint[] {
-    if (!/\b(limitacao|dor|doendo|lesao|machuquei)\b/u.test(text)) {
+    if (
+      !this.reportsPain(text) &&
+      !/\b(limitacao|lesao|machuquei)\b/u.test(text)
+    ) {
       return Object.freeze([]);
     }
     const area = [

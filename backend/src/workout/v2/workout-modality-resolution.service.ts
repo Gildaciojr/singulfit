@@ -173,9 +173,25 @@ function resolveWorkoutModality(
   const candidates = matches.filter(
     (item) => !(walking && distanceOnly && item.modality === 'RUNNING'),
   );
+  const datedModalities = new Set<WorkoutModality>();
+  if (scopeRequest) {
+    for (const segment of value.split(/[,;]|\be\b/u)) {
+      if (
+        !/\b(?:hoje|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo)\b/u.test(
+          segment,
+        )
+      )
+        continue;
+      const modality = legacyWorkoutModality(segment).modality;
+      if (modality) datedModalities.add(modality);
+    }
+  }
   const ambiguous =
-    candidates.length > 1 &&
-    /\bou\b/u.test(value.slice(candidates[0].index, candidates.at(-1)?.index));
+    datedModalities.size > 1 ||
+    (candidates.length > 1 &&
+      /\bou\b/u.test(
+        value.slice(candidates[0].index, candidates.at(-1)?.index),
+      ));
   // An explicit exercise is the head; a later purpose is not the requested modality.
   let modality: WorkoutModality | null = candidates[0]?.modality ?? null;
   if (!modality) {

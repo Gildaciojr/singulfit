@@ -42,6 +42,30 @@ describe('GenerateWorkoutPlanV2InputBuilder', () => {
       ]),
     });
   });
+  it.each([
+    'academia hoje, corrida no sábado',
+    'musculação hoje, corrida no sábado',
+  ])('asks before selecting between dated activities: %s', async (message) => {
+    await expect(builder.resolveDeclaredContext(message)).rejects.toThrow(
+      'Qual modalidade',
+    );
+  });
+
+  it('passes current knee pain alongside running to the safety policy', async () => {
+    const context = await builder.resolveDeclaredContext(
+      'Quero correr na rua, mas meu joelho dói',
+    );
+    expect(context.modality?.value).toBe('RUNNING');
+    expect(context.safetySignals).toContain('ACUTE_PAIN');
+    expect(context.movementConstraints).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'KNEE_LOAD' })]),
+    );
+    expect(
+      (await builder.resolveDeclaredContext('Quero correr, meu joelho não dói'))
+        .safetySignals ?? [],
+    ).not.toContain('ACUTE_PAIN');
+  });
+
   it('preserves explicit limited equipment over the gym baseline', () => {
     const declared = builder.recognizeDeclaredContext(
       'academia, mas só tenho halteres',

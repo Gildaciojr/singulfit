@@ -19,7 +19,10 @@ import {
 import { interpretedWorkoutAuthorization } from '../conversation/runtime/continuation-semantic-receipt';
 import { scheduleWorkoutGenerationAck } from './workout-generation-acknowledgement';
 import { runningPlanningGate } from './running-planning-gate.policy';
-import type { WorkoutModalityResolution } from '../workout/v2/workout-modality-resolution.service';
+import {
+  currentWorkoutModality,
+  type WorkoutModalityResolution,
+} from '../workout/v2/workout-modality-resolution.service';
 import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
 import { ConversationMessageNormalizerService } from '../conversation/understanding/conversation-message-normalizer.service';
@@ -63,7 +66,10 @@ import {
   WORKOUT_MODALITY,
   type WorkoutModality,
 } from '../workout/v2/workout-planning-artifact.contract';
-import { GenerateWorkoutPlanV2InputBuilder } from '../workout/v2/generate-workout-plan-v2-input.builder';
+import {
+  GenerateWorkoutPlanV2InputBuilder,
+  WorkoutModalityQuestion,
+} from '../workout/v2/generate-workout-plan-v2-input.builder';
 import type {
   WorkoutPlanningValue,
   WorkoutRecognizedContext,
@@ -596,7 +602,10 @@ export class CoachPlanningExecutionService {
       suppressNutritionShadow: false,
     });
     const dispatch = Object.freeze({
-      content: this.failureMessage(error, 'WORKOUT'),
+      content:
+        error instanceof WorkoutModalityQuestion
+          ? error.message
+          : this.failureMessage(error, 'WORKOUT'),
       executor: 'FAILURE_FALLBACK' as const,
       generationCompleted: false,
       fallbackApplied: false,
@@ -866,6 +875,15 @@ export class CoachPlanningExecutionService {
     const answeredModality = workoutRequest
       ? await this.modalityAnsweredAfterRequest(userId, runtime)
       : null;
+    if (
+      workoutRequest &&
+      !answeredModality &&
+      runtime?.planningDecision?.workoutModalityResolution &&
+      currentWorkoutModality(runtime.currentMessage ?? '').action ===
+        'AMBIGUOUS'
+    ) {
+      throw new WorkoutModalityQuestion();
+    }
     const supplied = answeredModality
       ? this.answeredModalityResolution(answeredModality)
       : runtime?.planningDecision?.workoutModalityResolution;

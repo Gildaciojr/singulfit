@@ -3,10 +3,8 @@ import { scheduleDirectNotice } from '../event-bus/direct-notice';
 
 export const WORKOUT_GENERATION_ACK_SOURCE = 'WORKOUT_GENERATION_ACK';
 export const WORKOUT_GENERATION_ACK_TEXT = {
-  GENERATE:
-    'Recebi! Já estou montando seu treino. Pode levar cerca de 1 minuto, e eu te mando aqui assim que ficar pronto.',
-  UPDATE:
-    'Recebi! Já estou ajustando seu treino. Pode levar cerca de 1 minuto, e eu te mando aqui assim que ficar pronto.',
+  GENERATE: 'Recebi seu pedido de treino.',
+  UPDATE: 'Recebi seu pedido de ajuste no treino.',
 } as const;
 
 /**
