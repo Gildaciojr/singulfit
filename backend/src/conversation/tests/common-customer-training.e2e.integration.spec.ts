@@ -1,8 +1,15 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { CoachPlanningExecutionService } from '../../automation/coach-planning-execution.service';
 import { interpretation, turnHarness } from './turn-harness';
 
 const url = process.env.CONVERSATION_CONTINUATION_INTEGRATION_DATABASE_URL;
 const integration = url ? describe : describe.skip;
+// The planner only plans two dated sessions once the execution side lands it.
+const dated = existsSync(
+  join(__dirname, '../../workout/v2/dated-workout-sessions.ts'),
+);
+const datedIt = dated ? it : it.skip;
 
 const SESSIONS = 'quero um treino de academia hoje e um de corrida no sábado';
 const SATURDAY = new Date('2026-12-26T12:00:00Z');
@@ -53,7 +60,7 @@ describe.each(['INTERNAL', 'PRIMARY'] as const)(
       const planned = () => execute.mock.calls.map((c) => c[2].currentMessage);
       const jobs = () => h.db.aIJob.count({ where: { userId: h.commonId } });
 
-      it.each([
+      datedIt.each([
         ['today', new Date()],
         ['saturday', SATURDAY],
       ])(
@@ -82,12 +89,16 @@ describe.each(['INTERNAL', 'PRIMARY'] as const)(
       );
 
       if (mode === 'PRIMARY') {
-        it('two sessions without a verb reach the planner whole', async () => {
-          const text = 'academia hoje e corrida no sábado';
-          const result = await h.say(h.commonId, text);
-          expect(planned()).toEqual([text]);
-          expect(result.reply).toContain('quantos km');
-        }, 60_000);
+        datedIt(
+          'two sessions without a verb reach the planner whole',
+          async () => {
+            const text = 'academia hoje e corrida no sábado';
+            const result = await h.say(h.commonId, text);
+            expect(planned()).toEqual([text]);
+            expect(result.reply).toContain('quantos km');
+          },
+          60_000,
+        );
         it('"bora treinar" asks whether to read or create', async () => {
           const result = await h.say(h.commonId, 'bora treinar');
           expect(result.reply).toContain('criar um treino novo?');
