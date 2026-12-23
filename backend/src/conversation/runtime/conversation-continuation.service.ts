@@ -1,5 +1,8 @@
 import { ConversationContinuationStore } from './conversation-continuation.store';
-import { isWorkoutEffectAuthorized } from '../../workout/v2/workout-generation-authorization.policy';
+import {
+  isThirdPartyWorkoutRequest,
+  isWorkoutEffectAuthorized,
+} from '../../workout/v2/workout-generation-authorization.policy';
 import { explicitContinuationDomain } from '../understanding/explicit-continuation-domain.policy';
 import { selfContainedNutritionRequest } from '../understanding/nutrition-request.policy';
 import {
@@ -45,6 +48,13 @@ import {
   type ContinuationReply,
   type ContinuationMeal,
 } from './conversation-continuation.contract';
+import {
+  datedModalities,
+  nothingStarted,
+  whichModalityFirst,
+  WORKOUT_CHOICE_QUESTION,
+} from './conversation-training-intent.policy';
+import { hasWorkoutEffectRefusal } from '../understanding/planning-request-polarity.policy';
 
 const DAY_REQUEST: Readonly<Record<string, string>> = {
   TODAY: 'hoje',
@@ -62,6 +72,10 @@ const DAY_REQUEST: Readonly<Record<string, string>> = {
   NEXT: 'qual meu próximo treino',
   WHOLE_PLAN: 'meu treino',
 };
+const URGENT_GUIDANCE =
+  'Interrompa a atividade e procure atendimento médico urgente. Se houver risco imediato, peça ajuda agora.';
+const DISCOMFORT_GUIDANCE =
+  'Respeite o desconforto e procure orientação profissional antes de continuar. Não force a atividade.';
 const SAFE_CONTEXT =
   'Pode me dizer a que mensagem você está respondendo? Ainda não tenho contexto suficiente para confirmar isso.';
 /** What the interpreter may see of a record. The provider boundary rejects any
@@ -100,6 +114,16 @@ export class ConversationContinuationService {
     private readonly store: ConversationContinuationStore,
     @Optional() private readonly intakeLedger?: NutritionIntakeLedgerService,
   ) {}
+  /** Fixed guidance when the text reports pain or a clinical risk. */
+  safetyGuidance(text: string): string | null {
+    const safety = evaluateConversationSafety(
+      this.safety.detect(this.normalizer.normalize(text)).safety,
+    );
+    if (!safety.routeRequired) return null;
+    return safety.action === 'URGENT_GUIDANCE'
+      ? URGENT_GUIDANCE
+      : DISCOMFORT_GUIDANCE;
+  }
   enabled(userId: string) {
     return this.store.enabled(userId);
   }
@@ -175,7 +199,11 @@ export class ConversationContinuationService {
     );
     // A semantic receipt describes continuity, never overrides the owned turn's
     // authorization. This also fences historical SAFE_CONTEXT receipts on replay.
-    if (result && !result.evidence.safetyAction) {
+    if (
+      result &&
+      !result.evidence.safetyAction &&
+      !result.evidence.requestedModalities
+    ) {
       const message = await this.source(userId, messageId, MessageType.TEXT);
       if (!message) return null;
       if (isWorkoutEffectAuthorized(message.content)) {
@@ -248,8 +276,8 @@ export class ConversationContinuationService {
       return {
         content:
           safety.action === 'URGENT_GUIDANCE'
-            ? 'Interrompa a atividade e procure atendimento médico urgente. Se houver risco imediato, peça ajuda agora.'
-            : 'Respeite o desconforto e procure orientação profissional antes de continuar. Não force a atividade.',
+            ? URGENT_GUIDANCE
+            : DISCOMFORT_GUIDANCE,
         domain: 'GENERAL',
         pending: null,
         next: null,
@@ -260,6 +288,21 @@ export class ConversationContinuationService {
     if (isDailyMealRequest(message.content) || dailyQuery(message.content))
       return null;
     if (selfContainedNutritionRequest(message.content)) return null;
+    const modalities = datedModalities(message.content);
+    if (modalities)
+      return {
+        content: whichModalityFirst(modalities),
+        domain: 'WORKOUT',
+        pending: null,
+        next: continuation('WORKOUT_CHOICE', message.timestamp),
+        outcome: 'UNKNOWN',
+        evidence: {
+          requestedModalities: modalities.map((item) => ({
+            modality: item.modality,
+            day: item.day,
+          })),
+        },
+      };
     const followUp = readOnlyFollowUp(message.content);
     if (followUp) {
       const lookup = {
@@ -508,6 +551,33 @@ export class ConversationContinuationService {
         },
       };
     }
+    // Training intent without saying whether to read or create: the structured
+    // decision is "not yet", so ask instead of publishing the model's prose.
+    if (
+      interpreted.action === 'WORKOUT_REPLY' &&
+      interpreted.workoutEffect === 'NONE' &&
+      interpreted.reference !== 'PENDING' &&
+      !pending &&
+      (interpreted.consumption === 'PLANNED' ||
+        interpreted.consumption === 'NOT_YET')
+    ) {
+      const declined = hasWorkoutEffectRefusal(message.content);
+      const other = isThirdPartyWorkoutRequest(message.content);
+      return {
+        content:
+          declined || other
+            ? nothingStarted(message.content)
+            : WORKOUT_CHOICE_QUESTION,
+        domain: 'WORKOUT',
+        pending: null,
+        next:
+          declined || other
+            ? null
+            : continuation('WORKOUT_CHOICE', message.timestamp),
+        outcome: 'UNKNOWN',
+        evidence: { workoutEffect: 'NONE' },
+      };
+    }
     // The interpreter resolves the reminder/event; public guidance belongs to QA
     // with the owned profile. No volume ledger is written by this read-only path.
     if (
@@ -594,7 +664,8 @@ export class ConversationContinuationService {
     if (interpreted.action === 'WORKOUT_QUERY') {
       if (
         interpreted.reference === 'PENDING' &&
-        pending?.continuation.kind !== 'WORKOUT_DAY_QUERY'
+        pending?.continuation.kind !== 'WORKOUT_DAY_QUERY' &&
+        pending?.continuation.kind !== 'WORKOUT_CHOICE'
       )
         return safe();
       const request = DAY_REQUEST[interpreted.day];
