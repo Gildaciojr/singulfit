@@ -62,6 +62,23 @@ function repeatedProgram(clock: WeeklyProgramBlock['clock'], sets: number) {
 }
 
 describe('A3: new circuit operations preserve the authored dose', () => {
+  it('keeps a shorter EMOM when only a time ceiling is known', () => {
+    const result = repeatedProgram({ format: 'EMOM', cycles: 4 }, 1).compile(true);
+    expect(result.sessions[0].blocks[1].work).toMatchObject({
+      format: 'EMOM', rounds: 12, durationSeconds: 720,
+    });
+  });
+
+  it('requests repair instead of converting an oversized EMOM into AMRAP', () => {
+    const draft = repeatedProgram({ format: 'EMOM', cycles: 22 }, 1);
+    const { validation } = rejection(() => draft.compile(true));
+    expect(validation.issues).toContainEqual(expect.objectContaining({
+      reason: 'DOSE_EXCEEDS_AUTHORED_BUDGET',
+      details: expect.objectContaining({ repetitions: 22, observed: 3960 }),
+    }));
+    expect(weeklyProgramRepairAllowed(validation.issues)).toBe(true);
+  });
+
   it.each([
     { format: 'ROUNDS', rounds: 3 },
     { format: 'FOR_TIME', rounds: 3 },

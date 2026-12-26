@@ -216,7 +216,66 @@ export interface WorkoutWeeklyCompilationOptions {
   readonly circuitDosePolicy?: 'PRESERVE_AUTHORED_V1';
 }
 
+const PROGRESSION_OVER_LIMIT: ReadonlySet<string> = new Set([
+  'SCOPED_INCREASE_EXCEEDS_CAP',
+  'PROGRESSION_EXCEEDS_CONTEXTUAL_CAP',
+]);
+
+/** A future increase above the allowed ceiling is dropped, never accepted: the
+ * plan keeps the current dose and is compiled and validated again in full. */
+function withoutProgression(text: string): string {
+  const value = JSON.parse(text) as WorkoutWeeklyProgram;
+  for (const slot of Object.values(value.slots))
+    for (const block of [slot.warmup, slot.main, slot.cooldown])
+      for (const activity of block?.activities ?? [])
+        for (const rule of (
+          activity as unknown as {
+            progression?: { state: string; change: number }[];
+          }
+        ).progression ?? [])
+          if (rule.state === 'PROGRESS') {
+            rule.state = 'MAINTAIN';
+            rule.change = 0;
+          }
+  return JSON.stringify(value);
+}
+
 export function compileWorkoutWeeklyProgram(
+  text: string,
+  context: WorkoutPlanningContext,
+  strategy: WorkoutPlanningStrategy,
+  blueprint: WorkoutWeeklyBlueprint = buildWorkoutWeeklyBlueprint(
+    context,
+    strategy,
+  ),
+  requestText = blueprint.requestText,
+  options: WorkoutWeeklyCompilationOptions = {},
+): GeneratedWorkoutPlanV2Candidate {
+  const compile = (source: string) =>
+    compileAuthoredProgram(
+      source,
+      context,
+      strategy,
+      blueprint,
+      requestText,
+      options,
+    );
+  try {
+    return compile(text);
+  } catch (error: unknown) {
+    if (
+      options.circuitDosePolicy !== 'PRESERVE_AUTHORED_V1' ||
+      !(error instanceof WorkoutDraftCompilationError) ||
+      !error.validation.issues.some((i) =>
+        PROGRESSION_OVER_LIMIT.has(i.reason ?? ''),
+      )
+    )
+      throw error;
+    return compile(withoutProgression(text));
+  }
+}
+
+function compileAuthoredProgram(
   text: string,
   context: WorkoutPlanningContext,
   strategy: WorkoutPlanningStrategy,
@@ -254,6 +313,8 @@ export function compileWorkoutWeeklyProgram(
     throw new WorkoutDraftCompilationError([
       issue(admission.split(':')[0], admission.split(':')[1], 'STRUCTURAL'),
     ]);
+  // A clock mismatch needs a new prescription. AMRAP changes both pacing
+  // and total work, so it cannot be substituted for a fixed EMOM.
   const admitted = value as WorkoutWeeklyProgram;
   const errors: WorkoutPlanValidationIssue[] = [];
   if (options.circuitDosePolicy === 'PRESERVE_AUTHORED_V1') {
@@ -409,7 +470,8 @@ export function compileWorkoutWeeklyProgram(
                 maximum: b.budgetSeconds,
                 unit: 'SECONDS',
                 activitySeconds: b.activities.map(workoutDraftActivitySeconds),
-                repetitions: c.format === 'ROUNDS' ? c.rounds : 1,
+                repetitions:
+                  c.format === 'EMOM' ? c.cycles : c.format === 'ROUNDS' ? c.rounds : 1,
               },
             ),
           );
@@ -686,6 +748,9 @@ export function classifyWeeklyFailure(
 }
 export function weeklyProgramRepairAllowed(
   issues: readonly WorkoutPlanValidationIssue[],
+  /** Running is already authorised by a confirmed capacity. Without it, a
+   * walk named as a run stays unsafe and is never proposed again. */
+  runningConfirmed = false,
 ): boolean {
   const errors = issues.filter((i) => i.severity === 'ERROR');
   return (
@@ -694,7 +759,11 @@ export function weeklyProgramRepairAllowed(
       (i) =>
         ['STRUCTURE', 'TECHNICAL_DECISION'].includes(
           classifyWeeklyFailure(i),
-        ) || isWeeklyVolumeReduction(i),
+        ) ||
+        isWeeklyVolumeReduction(i) ||
+        (runningConfirmed &&
+          i.category === undefined &&
+          i.code === 'ENDURANCE_MODE_CONFLICT'),
     )
   );
 }
@@ -715,6 +784,8 @@ export function isWeeklyVolumeReduction(
  * model text; the action is authored by the compiler. */
 export const WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE =
   'Walking text: each entry of repair.publicTextFindings names a field of your program and the running term found in it. Rewrite only those texts without that term, even negated; keep every activity mode WALK and every dose unchanged.';
+export const WEEKLY_ENDURANCE_MODE_REPAIR_GUIDANCE =
+  'Endurance mode: name, instruction and mode must agree. An activity that asks to run is mode RUN and named "Corrida ..."; one that asks to walk is mode WALK and named "Caminhada ...". For a beginner, split running into stretches of at most 120 s with RPE at most 5, each with a walking recovery at least as long. Keep the session time; never add intensity or distance.';
 export const WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE =
   'Progression text: a path s_N_b_M_a_K.progression[i] is slot session_N, block M in warmup/main/cooldown order among the present phases, activity K (1-based). Rewrite only that progression condition as one plain sentence of 3+ words and at most 240 characters using only letters, digits, spaces and , . % ( ) -; no colon, semicolon, slash, quotes or symbols such as ≤ ≥ + ×; do not name equipment, load, pace or heart rate; never tell the user to ignore pain. If no such condition fits, return an empty progression for that activity. Never raise change, volume or intensity.';
 export const WEEKLY_VOLUME_REPAIR_GUIDANCE =

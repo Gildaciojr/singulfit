@@ -11,6 +11,7 @@ import { workoutExecutableProgrammingIssues } from './workout-executable-program
 import {
   estimateWorkoutSession,
   mandatoryWorkoutBlockMinutes,
+  wholeSecondMinutes,
 } from './workout-duration-estimator';
 import {
   hasInvalidWorkoutActivityName,
@@ -205,9 +206,11 @@ export class WorkoutPlanV2Validator {
         (sum, block) => sum + block.estimatedDurationMinutes,
         0,
       );
-      const mandatory = session.blocks.reduce(
-        (sum, block) => sum + mandatoryWorkoutBlockMinutes(block),
-        0,
+      const mandatory = wholeSecondMinutes(
+        session.blocks.reduce(
+          (sum, block) => sum + mandatoryWorkoutBlockMinutes(block),
+          0,
+        ),
       );
       if (
         mandatory > session.estimatedDurationMinutes ||

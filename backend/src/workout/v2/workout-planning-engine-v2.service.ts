@@ -37,6 +37,7 @@ import {
   isWeeklyVolumeReduction,
   WEEKLY_PROGRESSION_TEXT_REPAIR_GUIDANCE,
   WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE,
+  WEEKLY_ENDURANCE_MODE_REPAIR_GUIDANCE,
   WEEKLY_VOLUME_REPAIR_GUIDANCE,
   WEEKLY_TIME_BUDGET_REPAIR_GUIDANCE,
   weeklyProgramRepairAllowed,
@@ -815,7 +816,14 @@ export class WorkoutPlanningEngineV2Service {
               initialValidation = error.validation;
               if (
                 !(definition.version >= 15
-                  ? weeklyProgramRepairAllowed(error.validation.issues)
+                  ? weeklyProgramRepairAllowed(
+                      error.validation.issues,
+                      resolvedStrategy.modality === 'RUNNING' &&
+                        prepared.context?.training.currentRunningDistanceKm
+                          ?.status === 'CONFIRMED' &&
+                        prepared.context.training.currentRunningDistanceKm
+                          .value > 0,
+                    )
                   : workoutDraftRepairAllowed(error.validation.issues))
               )
                 throw error;
@@ -897,6 +905,12 @@ export class WorkoutPlanningEngineV2Service {
                       : '') +
                     (publicTextFindings.length
                       ? ` ${WEEKLY_RUNNING_TEXT_REPAIR_GUIDANCE}`
+                      : '') +
+                    (definition.version >= 15 &&
+                    error.validation.issues.some(
+                      (i) => i.code === 'ENDURANCE_MODE_CONFLICT',
+                    )
+                      ? ` ${WEEKLY_ENDURANCE_MODE_REPAIR_GUIDANCE}`
                       : ''),
                 },
               });

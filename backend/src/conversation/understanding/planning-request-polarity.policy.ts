@@ -1,7 +1,7 @@
 /** A whole clause that only declines training, with nothing left to act on.
  * "não quero treinar perna" or "quero CrossFit, não quero corrida" are not this. */
 const PURE_TRAINING_REFUSAL =
-  /^\W*(?:(?:eu|hoje|amanha|agora)\s+)*(?:nao|nunca)\s+(?:quero|vou|pretendo)\s+(?:treinar|academia|corrida|crossfit|musculacao)(?:[\s,]+(?:hoje|amanha|agora|mais|nao|obrigad[oa]|valeu|ess[ae] semana|est[ae] semana|nem (?:academia|corrida|crossfit|musculacao)|no (?:sabado|domingo)))*\W*$/u;
+  /^\W*(?:(?:eu|hoje|amanha|agora)\s+)*(?:nao|nunca)\s+(?:quero|vou|pretendo)\s+(?:(?:fazer|praticar)\s+)?(?:treinar|correr|treino|academia|corrida|crossfit|musculacao)(?:[\s,]+(?:hoje|amanha|agora|mais|nao|obrigad[oa]|valeu|ess[ae] semana|est[ae] semana|nem (?:academia|corrida|crossfit|musculacao)|no (?:sabado|domingo)))*\W*$/u;
 
 /** Scope negation to requests, not to facts such as "não tenho equipamento".
  * This is an effect veto shared by recognition and authorization, not a new

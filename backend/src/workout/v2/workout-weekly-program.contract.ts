@@ -537,9 +537,18 @@ export function workoutWeeklyProgramSchema(
       modality === 'RUNNING' && phase === 'main'
         ? candidates.flatMap((candidate) => {
             const properties = objectProperties(candidate);
+            const named = (prefix: string): Schema =>
+              properties.name
+                ? { ...properties.name, pattern: `^${prefix}` }
+                : properties.name;
             const walking = obj({
               ...properties,
-              mode: enumeration(['WALK']),
+              name: named('Caminhada'),
+              mode: {
+                ...enumeration(['WALK']),
+                description:
+                  'WALK é somente para caminhar. Nunca declare um trecho de corrida como WALK.',
+              },
               distanceKm: { type: 'null' },
             });
             const capacity = context.training.currentRunningDistanceKm;
@@ -553,13 +562,19 @@ export function workoutWeeklyProgramSchema(
               walking,
               obj({
                 ...properties,
+                name: named('Corrida'),
                 mode: enumeration(['RUN']),
-                seconds: integer(15, 120),
+                seconds: {
+                  ...integer(15, 120),
+                  description:
+                    'Um único trecho de corrida de até 120 s. Para somar mais corrida, use clock ROUNDS no main (ex.: rounds 6, corrida 60 s e caminhada 90 s).',
+                },
                 distanceKm: { type: 'null' },
                 effort,
               }),
               obj({
                 ...properties,
+                name: named('Corrida'),
                 mode: enumeration(['RUN']),
                 distanceKm: {
                   type: 'number',
@@ -617,7 +632,7 @@ export function workoutWeeklyProgramSchema(
                 cycles: {
                   ...integer(1, 60),
                   description:
-                     `Conte 1 minuto por atividade, incluindo execução e pausa. Para preencher este bloco: ${emomOptions.join('; ') || 'escolha outro formato'}. Cada dose por estação cabe em 60 segundos. Preserve o nível e escolha outro formato se nenhuma combinação for adequada.`,
+                     `Conte 1 minuto por atividade, incluindo execução e pausa. cycles é o número de voltas completas, nunca o total de minutos quando há várias estações. Se o cliente solicitar EMOM, respeite esse formato. Em um reparo de EMOM, preserve o formato e ajuste as estações e voltas ao tempo disponível. Não misture instruções de AMRAP e EMOM. Para preencher este bloco: ${emomOptions.join('; ') || 'escolha outro formato'}. Cada dose por estação cabe em 60 segundos. Preserve o nível e escolha outro formato se nenhuma combinação for adequada.`,
                 },
               }),
               obj({

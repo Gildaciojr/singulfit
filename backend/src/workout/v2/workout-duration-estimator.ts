@@ -34,12 +34,19 @@ export function mandatoryWorkoutMinutes(activity: WorkoutActivityV2): number {
     (explicitWork + Math.max(0, activity.sets - 1) * activity.restSeconds) / 60
   );
 }
+/** Removes binary drift from a sum of seconds expressed in minutes, so
+ * 90 s + 3 x 70 s is exactly 5 minutes. */
+export const wholeSecondMinutes = (minutes: number): number =>
+  Math.round(minutes * 60) / 60;
+
 export function mandatoryWorkoutBlockMinutes(block: WorkoutBlockV2): number {
   return block.work
     ? block.work.durationSeconds / 60
-    : block.activities.reduce(
-        (sum, activity) => sum + mandatoryWorkoutMinutes(activity),
-        0,
+    : wholeSecondMinutes(
+        block.activities.reduce(
+          (sum, activity) => sum + mandatoryWorkoutMinutes(activity),
+          0,
+        ),
       );
 }
 

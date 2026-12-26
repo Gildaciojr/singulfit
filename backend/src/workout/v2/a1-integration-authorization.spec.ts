@@ -19,6 +19,10 @@ describe('semantic workout authorization keeps the complete turn subject', () =>
   it.each([
     'n\u00e3o quero treinar hoje',
     'hoje n\u00e3o vou treinar n\u00e3o',
+    'não quero correr hoje',
+    'não quero fazer treino hoje',
+    'não quero treinar hoje, obrigado',
+    'não quero academia hoje nem corrida no sábado',
     'meu irm\u00e3o quer treino',
   ])('vetoes a wrong model grant for %s', (text) => {
     for (const requestQuote of [text, text.split(' ').at(-1)!])

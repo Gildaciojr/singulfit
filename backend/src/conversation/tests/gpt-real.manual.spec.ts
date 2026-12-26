@@ -74,6 +74,12 @@ manual('four modalities with real GPT', () => {
   const report: Record<string, unknown>[] = [];
   let calls = 0;
   const realFetch = global.fetch;
+  // Rejected drafts are kept so a failure can be replayed offline, without
+  // new provider calls. Only synthetic data goes through this spec.
+  const warnings: unknown[] = [];
+  let captured = 0;
+  const keep = (name: string, value: string) =>
+    writeFileSync(join(out, name), value, 'utf8');
   const usage: { model: unknown; input: unknown; output: unknown }[] = [];
 
   beforeAll(() => {
@@ -92,6 +98,10 @@ manual('four modalities with real GPT', () => {
         .clone()
         .json()
         .catch(() => null);
+      if (init?.method === 'POST' && typeof init.body === 'string')
+        keep(`request-${calls}.json`, init.body);
+      if (body?.status === 'completed')
+        keep(`response-${++captured}.json`, JSON.stringify(body));
       if (body?.status === 'completed' && body.usage)
         usage.push({
           model: body.model,
@@ -107,6 +117,7 @@ manual('four modalities with real GPT', () => {
   });
   afterAll(() => {
     global.fetch = realFetch;
+    keep('avisos.json', JSON.stringify(warnings, null, 2));
     writeFileSync(
       join(out, 'resumo.json'),
       JSON.stringify({ providerCalls: calls, usage, report }, null, 2),
@@ -144,7 +155,9 @@ manual('four modalities with real GPT', () => {
       };
       expect(values.OPENAI_API_KEY).not.toBe('');
       Object.assign(process.env, values);
+      const record = (...entry: unknown[]) => void warnings.push(entry);
       const module = await Test.createTestingModule({ imports: [AppModule] })
+        .setLogger({ log: () => undefined, warn: record, error: record })
         .overrideProvider(ConfigService)
         .useValue({
           get: (key: string, fallback?: unknown) =>

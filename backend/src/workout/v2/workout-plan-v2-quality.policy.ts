@@ -203,7 +203,8 @@ export function workoutStructuralActivityIssue(
           activity.equipment.includes('BIKE') ||
           // Representation consistency, independent of transition authorization.
           // Walking's prohibition is checked only by the WALKING modality guard.
-          (activity.mode === 'WALK' && running)
+          (activity.mode === 'WALK' &&
+            (running || asksToRun(activity.instruction)))
     )
       return {
         code: 'ENDURANCE_MODE_CONFLICT',
@@ -255,6 +256,14 @@ export function workoutStructuralActivityIssue(
       };
   }
   return null;
+}
+
+/** An order to run opening a sentence; "não corra" and "trechos de corrida"
+ * are not orders. */
+function asksToRun(instruction: string): boolean {
+  return /(?:^|[.!;]\s*)(?:corra|trote)\b/u.test(
+    instruction.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase(),
+  );
 }
 
 /** Names identify executable activities; negative coaching instructions are untouched. */

@@ -28,8 +28,17 @@ function requiresUnconfirmedHomeSupport(text: string, revision = 13): boolean {
       continue;
     if (
       revision >= 15 &&
-      match[0] === 'caixa' &&
+      (match[0] === 'caixa' || match[0] === 'cadeira') &&
       /^\s+imaginaria\b/u.test(value.slice(match.index + match[0].length))
+    )
+      continue;
+    // A squat cue ("como se fosse sentar numa cadeira") asks for no chair.
+    if (
+      revision >= 15 &&
+      match[0] === 'cadeira' &&
+      /\bcomo se (?:fosse )?(?:sentar|sentasse) (?:em uma |numa |na )$/u.test(
+        prefix,
+      )
     )
       continue;
     return true;
