@@ -76,6 +76,7 @@ export type WorkoutPersonalizationFactor =
   | 'PREVIOUS_PLAN';
 
 export interface WorkoutPlanningStrategy {
+  readonly datedSessions?: readonly import('./dated-workout-sessions').DatedWorkoutSession[];
   readonly runningTransitionPermission?: import('./workout-modality-resolution.service').RunningTransitionPermission;
   readonly runningTransitionAuthorized?: boolean;
   readonly schemaVersion: 2;

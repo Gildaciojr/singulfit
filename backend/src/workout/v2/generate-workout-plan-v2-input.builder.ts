@@ -1,3 +1,8 @@
+import {
+  declaredWorkoutEquipment,
+  declarationClauses,
+} from './declared-workout-equipment';
+import { datedWorkoutSessions } from './dated-workout-sessions';
 import { declaredWorkoutProfileFacts } from './workout-declared-profile-facts';
 import {
   interpretRequestFacts,
@@ -38,7 +43,6 @@ import {
   type WorkoutSafetyFlag,
 } from './workout-planning-artifact.contract';
 import type {
-  WorkoutEquipment,
   WorkoutExperienceLevel,
   WorkoutMovementConstraint,
   WorkoutMuscleFocus,
@@ -71,7 +75,7 @@ export interface BuiltWorkoutPlanV2Input {
 
 export class WorkoutModalityQuestion extends BadRequestException {
   constructor() {
-    super('Qual modalidade de treino voc� prefere?');
+    super('Qual modalidade de treino voc\u00ea prefere?');
   }
 }
 
@@ -96,6 +100,18 @@ export class GenerateWorkoutPlanV2InputBuilder {
     ]);
     const decision = this.generationDecision(source.decision, snapshot);
     const history = await this.history(source, profileId);
+    const timezone = snapshot.conversation?.timezone;
+    const dates =
+      !source.declaredContext && !source.recognizedContext?.mutation
+        ? datedWorkoutSessions(
+            source.currentMessage ?? '',
+            source.referenceDate,
+            timezone?.status === 'KNOWN' ? timezone.value : 'America/Sao_Paulo',
+          )
+        : undefined;
+    const declaredContext = dates
+      ? await this.resolveDatedContext(source.currentMessage, dates)
+      : source.declaredContext;
     const structured = source.recognizedContext?.modality;
     const permission = runningTransitionPermission(source.currentMessage ?? '');
     const supplied: WorkoutModalityResolution | undefined =
@@ -118,10 +134,10 @@ export class GenerateWorkoutPlanV2InputBuilder {
     const currentRecognizedContext = this.recognizedContext(
       source.recognizedContext,
       snapshot,
-      source.declaredContext?.modalityResolution
-        ? source.declaredContext
+      declaredContext?.modalityResolution
+        ? declaredContext
         : {
-            ...source.declaredContext,
+            ...declaredContext,
             ...Object.fromEntries(
               Object.entries(
                 await this.resolveDeclaredContext(
@@ -139,7 +155,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
         })
       : currentRecognizedContext;
     const historicalResolution =
-      source.declaredContext?.modalityResolution ??
+      declaredContext?.modalityResolution ??
       supplied ??
       legacyWorkoutModality(source.currentMessage ?? '');
     const currentResolution = recognizedContext.modalityResolution;
@@ -158,10 +174,10 @@ export class GenerateWorkoutPlanV2InputBuilder {
     let legacyV9RecognizedContext: WorkoutRecognizedContext | undefined;
     if (!unusedHistoricalAmbiguity) {
       const legacyDeclared = {
-        ...source.declaredContext,
+        ...declaredContext,
         ...(await this.resolveDeclaredContext(
           source.currentMessage,
-          source.declaredContext?.modalityResolution ?? supplied,
+          declaredContext?.modalityResolution ?? supplied,
           true,
         )),
       };
@@ -210,6 +226,40 @@ export class GenerateWorkoutPlanV2InputBuilder {
     message: string | undefined,
   ): WorkoutRecognizedContext {
     return this.declaredContext(message);
+  }
+
+  async resolveDatedContext(
+    message: string | undefined,
+    sessions: NonNullable<WorkoutRecognizedContext['datedSessions']>,
+  ): Promise<WorkoutRecognizedContext> {
+    const base = await this.resolveDeclaredContext(message, {
+      action: 'PLAN_REQUEST',
+      modality: 'GENERAL_FITNESS',
+      confidence: 'HIGH',
+      source: 'DETERMINISTIC',
+      runningTransitionPermission: 'UNSPECIFIED',
+      runningTransitionAuthorized: false,
+    });
+    const days = sessions.map((s) => s.weekday);
+    return {
+      ...base,
+      ...(sessions.some((slot) => slot.equipment) && {
+        equipment: {
+          status: 'CONFIRMED' as const,
+          value: [
+            ...new Set(
+              sessions.flatMap(
+                (slot) => slot.equipment ?? ['BODYWEIGHT' as const],
+              ),
+            ),
+          ],
+        },
+      }),
+      datedSessions: sessions,
+      scheduledTrainingDays: days,
+      availableTrainingDays: { status: 'CONFIRMED', value: [...new Set(days)] },
+      weeklyFrequency: { status: 'CONFIRMED', value: days.length },
+    };
   }
 
   async resolveDeclaredContext(
@@ -527,6 +577,13 @@ export class GenerateWorkoutPlanV2InputBuilder {
     const profileFacts =
       interpreted?.facts ?? declaredWorkoutProfileFacts(text);
     const equipmentScope = profileFacts.equipmentScope;
+    const declaredEquipment = declaredWorkoutEquipment(equipmentScope.text);
+    const useHomeBaseline =
+      !legacyV9 &&
+      profileFacts.environment === 'HOME' &&
+      !equipmentScope.restricted &&
+      (!declaredEquipment ||
+        declaredEquipment.status === 'REQUIRES_CONFIRMATION');
     const modality = resolution
       ? (resolution.modality ?? undefined)
       : this.declaredModality(text);
@@ -601,11 +658,12 @@ export class GenerateWorkoutPlanV2InputBuilder {
       ...('scheduled' in days && days.scheduled
         ? { scheduledTrainingDays: days.scheduled }
         : {}),
-      equipment:
-        this.declaredEquipment(equipmentScope.text) ??
-        (equipmentScope.restricted
-          ? undefined
-          : workoutEquipmentBaseline(environment)),
+      equipment: useHomeBaseline
+        ? workoutEquipmentBaseline(environment)
+        : (declaredEquipment ??
+          (equipmentScope.restricted
+            ? undefined
+            : workoutEquipmentBaseline(environment))),
       muscleFocus:
         muscleFocus.length > 0
           ? Object.freeze({
@@ -646,6 +704,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
     if (
       frequency?.status === 'CONFIRMED' &&
       days?.status === 'CONFIRMED' &&
+      !context.datedSessions &&
       days.value.length < frequency.value
     ) {
       return Object.freeze({
@@ -851,7 +910,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
     const denied = new Set<string>();
     let mentioned = false;
     let uncertain = false;
-    for (const clause of this.declarationClauses(text)) {
+    for (const clause of declarationClauses(text)) {
       const found = labels.flatMap((label, index) =>
         new RegExp(`\\b${label}(?:-feira)?\\b`, 'u').test(clause)
           ? [index]
@@ -933,7 +992,7 @@ export class GenerateWorkoutPlanV2InputBuilder {
     const positive = new Set<string>();
     const denied = new Set<string>();
     let mentioned = false;
-    for (const clause of this.declarationClauses(text)) {
+    for (const clause of declarationClauses(text)) {
       const uncertain =
         /\b(talvez|acho que|nao sei se|possivelmente|provavelmente|depende|ou)\b/u.test(
           clause,
@@ -968,88 +1027,6 @@ export class GenerateWorkoutPlanV2InputBuilder {
           value: Object.freeze([]),
         })
       : undefined;
-  }
-
-  private declaredEquipment(
-    text: string,
-  ): WorkoutPlanningValue<readonly WorkoutEquipment[]> | undefined {
-    const terms: Array<readonly [WorkoutEquipment, RegExp]> = [
-      ['DUMBBELL', /\b(halteres?|dumbbells?)\b/u],
-      [
-        'RESISTANCE_BAND',
-        /\b(elasticos?|faixas? elasticas?|resistance bands?)\b/u,
-      ],
-      ['KETTLEBELL', /\bkettlebell\b/u],
-      ['PULL_UP_BAR', /\bbarra fixa\b/u],
-      ['BARBELL', /\bbarra(?! fixa)(?: olimpica)?\b/u],
-      ['MACHINE', /\b(maquinas?|aparelhos?)\b/u],
-      ['CABLE', /\b(cabos?|polia)\b/u],
-      ['BENCH', /\bbanco\b/u],
-      ['BODYWEIGHT', /\b(peso corporal|sem carga)\b/u],
-      ['TREADMILL', /\besteira\b/u],
-      ['ROW_ERGOMETER', /\b(remo|ergometro)\b/u],
-    ];
-    const positive = new Set<WorkoutEquipment>();
-    const denied = new Set<WorkoutEquipment>();
-    const noEquipment =
-      /\b(?:sem (?:equipamentos?|aparelhos?)|(?:nao tenho )?nenhum (?:equipamento|aparelho)|nao tenho aparelhos?(?: de academia)?)\b/u.test(
-        text,
-      );
-    let mentioned = false;
-    for (const clause of this.declarationClauses(text)) {
-      const uncertain =
-        /\b(talvez|acho que|nao sei se|possivelmente|provavelmente)\b/u.test(
-          clause,
-        );
-      const negative =
-        /\b(nao tenho|nao tem|nao uso|nao ha|indisponivel|sem|falta)\b/u.test(
-          clause,
-        );
-      const available =
-        /\b(tenho|temos|uso|utilizo|com|disponivel|disponiveis|acesso a|conto com|so)\b/u.test(
-          clause,
-        );
-      for (const [equipment, pattern] of terms) {
-        if (!pattern.test(clause)) continue;
-        mentioned = true;
-        if (negative) denied.add(equipment);
-        else if (available && !uncertain) positive.add(equipment);
-      }
-    }
-    const equipment = terms
-      .map(([value]) => value)
-      .filter((value) => positive.has(value) && !denied.has(value));
-    if (equipment.length === 0) {
-      if (noEquipment) {
-        return Object.freeze({
-          status: 'CONFIRMED' as const,
-          value: Object.freeze(['BODYWEIGHT' as const]),
-        });
-      }
-      return mentioned
-        ? Object.freeze({
-            status: 'REQUIRES_CONFIRMATION' as const,
-            value: Object.freeze([]),
-          })
-        : undefined;
-    }
-    if (/\b(em casa|casa)\b/u.test(text) && !denied.has('BODYWEIGHT'))
-      equipment.push('BODYWEIGHT');
-    return Object.freeze({
-      status: 'CONFIRMED' as const,
-      value: Object.freeze([...new Set(equipment)]),
-    });
-  }
-
-  private declarationClauses(text: string): readonly string[] {
-    return Object.freeze(
-      text
-        .split(
-          /[.;!?]+|\bmas\b|\bporem\b|\be\s+(?=nao\b)|,\s*(?=(?:nao|so(?: tenho)?|tenho|menos|exceto|posso|consigo)\b)|(?=\bmenos\b)|(?=\bexceto\b)|(?=\bsem\b)/u,
-        )
-        .map((clause) => clause.trim())
-        .filter(Boolean),
-    );
   }
 
   private declaredMuscleFocus(text: string): readonly WorkoutMuscleFocus[] {

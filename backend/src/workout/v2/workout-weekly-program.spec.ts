@@ -995,10 +995,14 @@ describe('Backend-owned weekly slots V15, no provider', () => {
         return error.validation.issues.map((i) => i.reason ?? i.code);
       }
     };
+    it('requests repair when the EMOM clock leaves most of the session unused', () => {
+      const short = failedDraft({ format: 'EMOM', cycles: 4 });
+      expect(reasons(() => compile(short, 'CROSSFIT'))).toContain('SESSION_BELOW_REQUESTED_DURATION');
+    });
     it.each([
       [{ format: 'ROUNDS', rounds: 3 }, 3],
       [{ format: 'AMRAP' }, null],
-      [{ format: 'EMOM', cycles: 4 }, 12],
+      [{ format: 'EMOM', cycles: 7 }, 21],
     ] as const)(
       'admits %j with one set per round and the authored per-round dose',
       (clock, rounds) => {
@@ -1332,14 +1336,17 @@ describe('weekly model rules in the blueprint', () => {
   it('always states the ENDURANCE name/mode rule', () => {
     expect(workoutWeeklyModelRules([])).toEqual([
       expect.stringContaining('ENDURANCE: o nome deve concordar com mode'),
+      expect.stringContaining('Se houver targetSeconds'),
+      expect.stringContaining('Nomeie cada exercício'),
       expect.stringContaining('Orçamento de tempo: em cada bloco'),
       expect.stringContaining('Progressão: em state PROGRESS'),
       expect.stringContaining('weeklyRationale até 350 caracteres'),
+      expect.stringContaining('Escolha os'),
     ]);
   });
   it('states the validator rule of each active constraint only', () => {
     const rules = workoutWeeklyModelRules([c('KNEE_LOAD'), c('IMPACT')]);
-    expect(rules).toHaveLength(6);
+    expect(rules).toHaveLength(9);
     expect(rules.join(' ')).toContain('Esforço com restrição');
     expect(rules[0]).toContain('movementPattern SQUAT');
     expect(rules[0]).toContain('leg press');

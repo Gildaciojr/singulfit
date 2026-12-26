@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadGatewayException,
   BadRequestException,
@@ -647,6 +648,27 @@ export class AutomationService {
 
         const protectWorkout = this.isRequestedWorkout(current.context);
         if (
+          protectWorkout &&
+          current.status === ScheduledMessageStatus.SENDING &&
+          current.leaseExpiresAt &&
+          current.leaseExpiresAt <= at &&
+          typeof current.context === 'object' &&
+          current.context !== null &&
+          !Array.isArray(current.context) &&
+          typeof current.context.deliveryReference === 'string'
+        ) {
+          const nextCheck = new Date(at.getTime() + 120_000);
+          await transaction.scheduledMessage.update({
+            where: { id: current.id },
+            data: { leaseExpiresAt: nextCheck },
+          });
+          return {
+            shouldSend: false as const,
+            lookupReference: current.context.deliveryReference,
+            message: { ...current, leaseExpiresAt: nextCheck },
+          };
+        }
+        if (
           current.status === ScheduledMessageStatus.SENDING &&
           (protectWorkout ||
             (current.leaseExpiresAt && current.leaseExpiresAt > at))
@@ -1188,6 +1210,7 @@ export class AutomationService {
           }
         }
 
+        const deliveryReference = protectWorkout ? randomUUID() : undefined;
         const message = await transaction.scheduledMessage.update({
           where: {
             id: current.id,
@@ -1199,9 +1222,19 @@ export class AutomationService {
             },
             // A lost HTTP response cannot distinguish delivery from a lost request.
             // Persist the fence before POST so even a worker crash cannot replay it.
-            leaseExpiresAt: protectWorkout
-              ? null
-              : new Date(at.getTime() + 60_000),
+            ...(deliveryReference &&
+            typeof current.context === 'object' &&
+            current.context !== null &&
+            !Array.isArray(current.context)
+              ? {
+                  context: {
+                    ...current.context,
+                    deliveryReference,
+                    deliveryStartedAt: at.toISOString(),
+                  } as Prisma.InputJsonObject,
+                }
+              : {}),
+            leaseExpiresAt: new Date(at.getTime() + 60_000),
           },
           include: {
             automationRule: true,
@@ -1218,6 +1251,7 @@ export class AutomationService {
 
         return {
           shouldSend: true as const,
+          deliveryReference,
           message,
         };
       },
@@ -1228,6 +1262,59 @@ export class AutomationService {
     );
 
     if (!claimed.shouldSend) {
+      if (claimed.lookupReference) {
+        const externalId = await this.evolutionGateway
+          .findAcceptedWorkout(
+            claimed.message.user.phoneE164 ?? claimed.message.user.phone,
+            this.workoutWireText(
+              claimed.message.content,
+              claimed.lookupReference,
+            ),
+          )
+          .catch(() => null);
+        if (externalId) {
+          await this.persistSuccessfulSend(
+            claimed.message.id,
+            externalId,
+            new Date(),
+            false,
+            claimed.lookupReference,
+          );
+          return this.prisma.scheduledMessage.findUniqueOrThrow({
+            where: { id: claimed.message.id },
+            include: { automationRule: true },
+          });
+        }
+        const context = claimed.message.context as Prisma.JsonObject;
+        const started =
+          typeof context.deliveryStartedAt === 'string'
+            ? Date.parse(context.deliveryStartedAt)
+            : claimed.message.createdAt.getTime();
+        if (
+          at.getTime() - started >= 600_000 &&
+          context.deliveryAlert !== true
+        ) {
+          const alert = await this.prisma.scheduledMessage.updateMany({
+            where: {
+              id: claimed.message.id,
+              status: ScheduledMessageStatus.SENDING,
+              context: { equals: context as Prisma.InputJsonObject },
+            },
+            data: {
+              context: {
+                ...context,
+                deliveryAlert: true,
+                deliveryAlertAt: at.toISOString(),
+              } as Prisma.InputJsonObject,
+            },
+          });
+          if (alert.count)
+            this.logger.warn({
+              event: 'WORKOUT_DELIVERY_PENDING',
+              scheduledMessageId: claimed.message.id,
+            });
+        }
+      }
       return claimed.message;
     }
 
@@ -1235,7 +1322,10 @@ export class AutomationService {
     try {
       sent = await this.evolutionGateway.sendText({
         number: claimed.message.user.phoneE164 ?? claimed.message.user.phone,
-        text: claimed.message.content,
+        text: this.workoutWireText(
+          claimed.message.content,
+          claimed.deliveryReference,
+        ),
       });
     } catch (error: unknown) {
       const rejectedBeforeAcceptance =
@@ -1272,6 +1362,7 @@ export class AutomationService {
       sent.externalMessageId,
       new Date(),
       this.isCoachProactiveContext(claimed.message.context),
+      claimed.deliveryReference,
     );
 
     return this.prisma.scheduledMessage.findUniqueOrThrow({
@@ -1282,6 +1373,137 @@ export class AutomationService {
         automationRule: true,
       },
     });
+  }
+
+  async listWorkoutDeliveryAlerts() {
+    const rows = await this.prisma.scheduledMessage.findMany({
+      where: {
+        status: ScheduledMessageStatus.SENDING,
+        context: { path: ['deliveryAlert'], equals: true },
+      },
+      orderBy: { scheduledFor: 'asc' },
+      select: {
+        id: true,
+        userId: true,
+        scheduledFor: true,
+        context: true,
+        content: true,
+        user: { select: { name: true, phone: true, phoneE164: true } },
+      },
+    });
+    return rows.map(({ context, ...row }) => {
+      const fields = context as Prisma.JsonObject;
+      return {
+        ...row,
+        reference: fields.deliveryReference,
+        partIndex: fields.partIndex,
+        partCount: fields.partCount,
+        alertedAt: fields.deliveryAlertAt,
+      };
+    });
+  }
+
+  async requeueMissingWorkout(id: string, reference: unknown, adminId: string) {
+    const row = await this.prisma.scheduledMessage.findUnique({
+      where: { id },
+      include: { user: { select: { phone: true, phoneE164: true } } },
+    });
+    if (!row) throw new NotFoundException('Entrega n�o encontrada');
+    const context = row.context as Prisma.JsonObject;
+    if (
+      !this.isRequestedWorkout(row.context) ||
+      typeof reference !== 'string' ||
+      context.deliveryReference !== reference ||
+      context.deliveryAlert !== true ||
+      row.status !== ScheduledMessageStatus.SENDING
+    )
+      throw new BadRequestException('O alerta mudou. Atualize o painel.');
+    const externalId = await this.evolutionGateway.findAcceptedWorkout(
+      row.user.phoneE164 ?? row.user.phone,
+      this.workoutWireText(row.content, reference),
+    );
+    if (externalId) {
+      await this.persistSuccessfulSend(
+        id,
+        externalId,
+        new Date(),
+        false,
+        reference,
+      );
+      return { alreadyAccepted: true };
+    }
+    const updated = await this.prisma.scheduledMessage.updateMany({
+      where: {
+        id,
+        status: ScheduledMessageStatus.SENDING,
+        context: { equals: context as Prisma.InputJsonObject },
+      },
+      data: {
+        status: ScheduledMessageStatus.PENDING,
+        leaseExpiresAt: null,
+        context: {
+          ...context,
+          deliveryAlert: false,
+          deliveryReference: null,
+          previousDeliveryReference: reference,
+          resendRequestedBy: adminId,
+          resendRequestedAt: new Date().toISOString(),
+        } as Prisma.InputJsonObject,
+      },
+    });
+    if (!updated.count)
+      throw new BadRequestException('O alerta mudou. Atualize o painel.');
+    return { alreadyAccepted: false };
+  }
+
+  async confirmObservedWorkout(
+    id: string,
+    reference: unknown,
+    adminId: string,
+  ) {
+    if (typeof reference !== 'string' || !reference.trim())
+      throw new BadRequestException('Informe a refer�ncia vis�vel no WhatsApp');
+    const row = await this.prisma.scheduledMessage.findUnique({
+      where: { id },
+    });
+    if (!row) throw new NotFoundException('Entrega n�o encontrada');
+    const context = row.context as Prisma.JsonObject;
+    if (
+      !this.isRequestedWorkout(row.context) ||
+      context.deliveryReference !== reference.trim() ||
+      context.deliveryAlert !== true
+    )
+      throw new BadRequestException('Refer�ncia ou alerta incompat�vel');
+    if (row.status === ScheduledMessageStatus.SENT)
+      return { status: row.status };
+    const result = await this.prisma.scheduledMessage.updateMany({
+      where: {
+        id,
+        status: ScheduledMessageStatus.SENDING,
+        context: { equals: context as Prisma.InputJsonObject },
+      },
+      data: {
+        status: ScheduledMessageStatus.SENT,
+        sentAt: new Date(),
+        leaseExpiresAt: null,
+        context: {
+          ...context,
+          deliveryConfirmedByAdmin: adminId,
+        } as Prisma.InputJsonObject,
+      },
+    });
+    if (!result.count) {
+      const current = await this.prisma.scheduledMessage.findUnique({
+        where: { id },
+      });
+      if (current?.status !== ScheduledMessageStatus.SENT)
+        throw new BadRequestException('Estado da entrega mudou');
+    }
+    return { status: ScheduledMessageStatus.SENT };
+  }
+
+  private workoutWireText(content: string, reference?: string): string {
+    return reference ? content.trim() + '\n\nRef. ' + reference : content;
   }
 
   private isRequestedWorkout(context: Prisma.JsonValue): boolean {
@@ -1299,6 +1521,7 @@ export class AutomationService {
     externalMessageId: string,
     sentAt: Date,
     proactive = false,
+    reference?: string,
   ): Promise<void> {
     let persistenceError: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1307,6 +1530,9 @@ export class AutomationService {
           where: {
             id: scheduledMessageId,
             status: ScheduledMessageStatus.SENDING,
+            ...(reference
+              ? { context: { path: ['deliveryReference'], equals: reference } }
+              : {}),
           },
           data: {
             status: ScheduledMessageStatus.SENT,

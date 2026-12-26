@@ -202,6 +202,18 @@ export function registerCheckout(
   });
 }
 
+/** Simple recovery: e-mail + WhatsApp of the account, then a new session. */
+export function resetCheckoutPassword(
+  email: string,
+  phone: string,
+  newPassword: string,
+): Promise<{ tokens: AuthTokensResponse }> {
+  return request("/auth/reset-password", {
+    method: "POST",
+    body: { email, phone, newPassword },
+  });
+}
+
 export function loginCheckout(
   email: string,
   password: string,
@@ -278,7 +290,7 @@ export function refreshCheckoutSession(
   return pending;
 }
 
-async function request<TResponse>(
+export async function request<TResponse>(
   path: string,
   options: {
     method: "GET" | "POST";

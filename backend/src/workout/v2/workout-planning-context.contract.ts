@@ -104,6 +104,7 @@ export interface WorkoutMetricEvidence {
 }
 
 export interface WorkoutRecognizedContext {
+  readonly datedSessions?: readonly import('./dated-workout-sessions').DatedWorkoutSession[];
   /** Frozen on new owned requests; old durable inputs retain their experience semantics. */
   readonly experienceScopePolicy?: 'MODALITY_V1';
   /** Backend-owned evidence, never accepted from generated candidates. */
@@ -199,6 +200,7 @@ export interface WorkoutPreviousPlanSummary {
 }
 
 export interface WorkoutPlanningContext {
+  readonly datedSessions?: readonly import('./dated-workout-sessions').DatedWorkoutSession[];
   readonly metricEvidence?: readonly WorkoutMetricEvidence[];
   readonly resolvedFacts?: Readonly<
     Record<

@@ -28,6 +28,13 @@ const FIELD_BRIDGE: Readonly<
     >
   >
 > = Object.freeze({
+  AGE: CoachProfileAcquisitionField.BIRTH_DATE,
+  HEIGHT: CoachProfileAcquisitionField.HEIGHT,
+  CURRENT_WEIGHT: CoachProfileAcquisitionField.CURRENT_WEIGHT,
+  TARGET_WEIGHT: CoachProfileAcquisitionField.TARGET_WEIGHT,
+  SEX: CoachProfileAcquisitionField.SEX,
+  ACTIVITY_LEVEL: CoachProfileAcquisitionField.ACTIVITY_LEVEL,
+  PRIMARY_GOAL: CoachProfileAcquisitionField.PRIMARY_GOAL,
   TRAINING_MODALITY: CoachProfileAcquisitionField.TRAINING_MODALITY,
   TRAINING_EXPERIENCE: CoachProfileAcquisitionField.TRAINING_EXPERIENCE,
   PHYSICAL_LIMITATIONS: CoachProfileAcquisitionField.PHYSICAL_LIMITATIONS,
@@ -68,6 +75,13 @@ const FIELD_BRIDGE: Readonly<
 const REVERSE_FIELD_BRIDGE: Readonly<
   Partial<Record<CoachProfileAcquisitionField, ProfileAcquisitionField>>
 > = Object.freeze({
+  BIRTH_DATE: 'AGE',
+  HEIGHT: 'HEIGHT',
+  CURRENT_WEIGHT: 'CURRENT_WEIGHT',
+  TARGET_WEIGHT: 'TARGET_WEIGHT',
+  SEX: 'SEX',
+  ACTIVITY_LEVEL: 'ACTIVITY_LEVEL',
+  PRIMARY_GOAL: 'PRIMARY_GOAL',
   TRAINING_MODALITY: 'TRAINING_MODALITY',
   TRAINING_EXPERIENCE: 'TRAINING_EXPERIENCE',
   PHYSICAL_LIMITATIONS: 'PHYSICAL_LIMITATIONS',
@@ -102,6 +116,14 @@ const REVERSE_FIELD_BRIDGE: Readonly<
 
 const TEMPLATE: Readonly<Record<CoachProfileAcquisitionField, string>> =
   Object.freeze({
+    BIRTH_DATE: 'Qual é a sua data de nascimento? Por exemplo, 15/08/1990.',
+    HEIGHT: 'Qual é a sua altura? Pode dizer em metros ou centímetros.',
+    CURRENT_WEIGHT: 'Quanto você pesa hoje?',
+    TARGET_WEIGHT: 'Que peso você gostaria de alcançar?',
+    SEX: 'Qual sexo você informou no seu cadastro de saúde, feminino ou masculino?',
+    ACTIVITY_LEVEL: 'Como é sua rotina de atividade física hoje?',
+    PRIMARY_GOAL:
+      'O que voc\u00ea gostaria de alcan\u00e7ar com o plano? Pode me contar do seu jeito.',
     TRAINING_MODALITY:
       'Onde ou como você pretende treinar: academia, em casa, corrida, bike, CrossFit ou outro formato?',
     TRAINING_EXPERIENCE:
@@ -240,6 +262,7 @@ export class ProfileQuestionSpecificationService {
       ),
       allowsFreeText:
         definition.allowedOptions.length === 0 ||
+        field === CoachProfileAcquisitionField.PRIMARY_GOAL ||
         field === CoachProfileAcquisitionField.TRAINING_MODALITY,
       confirmationPolicy: definition.confirmationPolicy,
       reasonCode,
@@ -359,12 +382,19 @@ const MODALITY_WORDS: Readonly<
 /** Generic request with a saved modality: name it, ask, and offer the others. */
 function modalityConfirmationText(questionKind: string): string | null {
   const kind = modalityPromptKind(questionKind);
-  if (!kind || kind === 'RUNNING_MODALITY_CONFIRMATION' || kind === 'WALKING_OFFER')
+  if (
+    !kind ||
+    kind === 'RUNNING_MODALITY_CONFIRMATION' ||
+    kind === 'WALKING_OFFER'
+  )
     return null;
   const saved = MODALITY_WORDS[modalityAcceptedByYes(kind)];
   if (!saved) return null;
-  const others = ['academia', 'crossfit', 'corrida na rua', 'treino em casa'].filter(
-    (option) => option !== saved.label,
-  );
+  const others = [
+    'academia',
+    'crossfit',
+    'corrida na rua',
+    'treino em casa',
+  ].filter((option) => option !== saved.label);
   return `Seu perfil está como ${saved.label}. Quer ${saved.offer}? Se preferir, diga: ${others.slice(0, -1).join(', ')} ou ${others.at(-1)}.`;
 }

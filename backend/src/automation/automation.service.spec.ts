@@ -272,6 +272,7 @@ describe('AutomationService', () => {
         .mockResolvedValue('Mensagem premium inicial'),
     };
     const evolutionGateway = {
+      findAcceptedWorkout: jest.fn().mockResolvedValue(null),
       sendText: options?.gatewayFailure
         ? jest
             .fn()
@@ -454,7 +455,8 @@ describe('AutomationService', () => {
       for (const id of ['part-0', 'part-1', 'part-2'])
         await subject.service.sendScheduledMessage(id, at);
       const sentContents = subject.evolutionGateway.sendText.mock.calls.map(
-        (call: readonly { text: string }[]) => call[0].text,
+        (call: readonly { text: string }[]) =>
+          call[0].text.split('\n\nRef. ')[0],
       );
       expect(sentContents).toEqual(['Part 0', 'Part 1', 'Part 1', 'Part 2']);
       for (const id of ['part-0', 'part-1', 'part-2'])
@@ -492,12 +494,132 @@ describe('AutomationService', () => {
       const later = new Date(at.getTime() + 600_000);
       await subject.service.sendScheduledMessage('part-0', later);
       await subject.service.sendScheduledMessage('part-1', later);
-      expect(received).toEqual(['Part 0']);
+      expect(received).toEqual([expect.stringContaining('Part 0')]);
       expect(subject.messages[0]).toMatchObject({
         status: 'SENDING',
-        leaseExpiresAt: null,
+        leaseExpiresAt: expect.any(Date),
       });
       expect(subject.messages[1].status).toBe('PENDING');
+      subject.evolutionGateway.findAcceptedWorkout.mockImplementation(
+        async (_number: string, text: string) =>
+          received.includes(text) ? 'accepted-part' : null,
+      );
+      subject.evolutionGateway.sendText.mockImplementation(
+        async ({ text }: { text: string }) => {
+          received.push(text);
+          return { externalMessageId: 'part-' + received.length };
+        },
+      );
+      const next = new Date(later.getTime() + 180_000);
+      for (const id of [
+        'part-0',
+        'part-1',
+        'part-2',
+        'part-0',
+        'part-1',
+        'part-2',
+      ])
+        await subject.service.sendScheduledMessage(id, next);
+      expect(received.map((text) => text.split('\n\nRef. ')[0])).toEqual([
+        'Part 0',
+        'Part 1',
+        'Part 2',
+      ]);
+      expect(subject.messages.every((part) => part.status === 'SENT')).toBe(
+        true,
+      );
+    },
+  );
+
+  it('alerts once when Evolution never confirms and resumes after an operator sees the exact reference', async () => {
+    const subject = orderedDelivery();
+    const at = new Date('2026-06-10T12:05:00Z');
+    const later = (minutes: number) =>
+      new Date(at.getTime() + minutes * 60_000);
+    const received: string[] = [];
+    subject.evolutionGateway.sendText.mockImplementation(
+      async ({ text }: { text: string }) => {
+        received.push(text);
+        if (received.length === 1)
+          throw new EvolutionSendError('response lost', true);
+        return { externalMessageId: 'accepted-' + received.length };
+      },
+    );
+    subject.prisma.scheduledMessage.findUnique.mockImplementation(
+      ({ where }: { where: { id: string } }) =>
+        Promise.resolve(subject.messages.find((row) => row.id === where.id)),
+    );
+    await expect(
+      subject.service.sendScheduledMessage('part-0', at),
+    ).rejects.toThrow();
+    await subject.service.sendScheduledMessage('part-0', later(2));
+    expect(subject.messages[0].context).not.toHaveProperty('deliveryAlert');
+    await subject.service.sendScheduledMessage('part-0', later(10));
+    await subject.service.sendScheduledMessage('part-0', later(15));
+    expect(subject.messages[0].context).toMatchObject({
+      deliveryAlert: true,
+      deliveryAlertAt: later(10).toISOString(),
+    });
+    await expect(
+      subject.service.confirmObservedWorkout('part-0', 'incorrect', 'admin'),
+    ).rejects.toThrow();
+    await subject.service.sendScheduledMessage('part-1', later(16));
+    expect(received).toHaveLength(1);
+    const reference = received[0].split('Ref. ')[1];
+    for (let i = 0; i < 2; i++) {
+      await subject.service.confirmObservedWorkout(
+        'part-0',
+        reference,
+        'admin',
+      );
+      for (const id of ['part-0', 'part-1', 'part-2'])
+        await subject.service.sendScheduledMessage(id, later(18));
+    }
+    expect(received.map((text) => text.split('\n\nRef. ')[0])).toEqual([
+      'Part 0',
+      'Part 1',
+      'Part 2',
+    ]);
+  });
+
+  it.each([true, false])(
+    'resolves a missing middle part after final history check (found=%s)',
+    async (found) => {
+      const subject = orderedDelivery();
+      const at = new Date('2026-06-10T12:05:00Z');
+      const later = new Date(at.getTime() + 600_000);
+      const gateway = subject.evolutionGateway;
+      gateway.sendText
+        .mockResolvedValueOnce({ externalMessageId: 'first' })
+        .mockRejectedValueOnce(new EvolutionSendError('lost', true))
+        .mockResolvedValue({ externalMessageId: 'sent' });
+      await subject.service.sendScheduledMessage('part-0', at);
+      await expect(
+        subject.service.sendScheduledMessage('part-1', at),
+      ).rejects.toThrow();
+      await subject.service.sendScheduledMessage('part-1', later);
+      subject.prisma.scheduledMessage.findUnique.mockImplementation(() =>
+        Promise.resolve(subject.messages[1]),
+      );
+      const ref = gateway.sendText.mock.calls[1][0].text.split('Ref. ')[1];
+      gateway.findAcceptedWorkout.mockResolvedValue(found ? 'existing' : null);
+      await subject.service.requeueMissingWorkout('part-1', ref, 'admin');
+      await expect(
+        subject.service.requeueMissingWorkout('part-1', ref, 'admin'),
+      ).rejects.toThrow();
+      for (const id of ['part-0', 'part-1', 'part-2', 'part-1', 'part-2'])
+        await subject.service.sendScheduledMessage(id, later);
+      const attempts = gateway.sendText.mock.calls.map(
+        ([input]) => input.text.split('\n\nRef. ')[0],
+      );
+      expect(attempts).toEqual(
+        found
+          ? ['Part 0', 'Part 1', 'Part 2']
+          : ['Part 0', 'Part 1', 'Part 1', 'Part 2'],
+      );
+      expect(subject.messages.every((part) => part.status === 'SENT')).toBe(
+        true,
+      );
     },
   );
 

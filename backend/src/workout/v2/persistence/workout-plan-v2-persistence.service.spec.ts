@@ -380,6 +380,34 @@ describe('WorkoutPlanV2PersistenceService', () => {
         ),
       ).toThrow();
   });
+  it('projects two rows for a shared Saturday with distinct session numbers', async () => {
+    const test = setup();
+    const generation = pendingGeneration();
+    const weekday = 'SATURDAY' as const;
+    const datedSessions = (['GYM_STRENGTH', 'RUNNING'] as const).map(
+      (modality) => ({ modality, weekday, date: '2026-12-26' }),
+    );
+    const output = {
+      ...generation.output,
+      strategy: {
+        ...generation.output.strategy,
+        datedSessions,
+        sessionCount: 2,
+      },
+      sessions: datedSessions.map((slot, i) => ({
+        ...generation.output.sessions[0],
+        weekday,
+        sessionKey: 'session-' + (i + 1),
+        sequence: i + 1,
+        label: slot.modality,
+      })),
+    };
+    await test.service.persist(input({ ...generation, output }));
+    expect(test.repository.create.mock.calls[0][1].days).toMatchObject([
+      { dayNumber: 1, weekday },
+      { dayNumber: 2, weekday },
+    ]);
+  });
   it('persists the AI weekday rather than slicing available days', async () => {
     const test = setup();
     const generation = pendingGeneration();

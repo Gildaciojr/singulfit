@@ -1,3 +1,5 @@
+import { UserGoalEngineService } from '../../automation/user-goal-engine.service';
+import { isFitnessDetail, readFitnessDetail } from './fitness-detail';
 import { isWorkoutCurrentPlanRead } from '../../workout/v2/workout-current-plan-read.policy';
 import { workoutEquipmentBaseline } from '../../workout/v2/workout-equipment-defaults';
 import { isNutritionCurrentPlanRead } from '../../diet/nutrition-current-plan-read.policy';
@@ -30,6 +32,8 @@ import {
 
 @Injectable()
 export class ProfileAnswerRecognizerService {
+  private readonly goalEngine = new UserGoalEngineService();
+
   constructor(private readonly registry: CoachProfileFieldRegistryService) {}
 
   recognize(
@@ -386,17 +390,19 @@ export class ProfileAnswerRecognizerService {
       if (codes.every((code) => definition.allowedOptions.includes(code)))
         return Object.freeze([...new Set(codes)]);
     }
+    if (isFitnessDetail(field)) return readFitnessDetail(field, original);
     switch (field) {
+      case CoachProfileAcquisitionField.PRIMARY_GOAL: {
+        if (
+          /\b(?:nao|sem|nunca)\b/u.test(normalized) ||
+          /\?$/u.test(original.trim())
+        )
+          return undefined;
+        const goal = this.goalEngine.resolveCurrentMessage(original, true);
+        return goal.status === 'RESOLVED' ? goal.primaryGoal : undefined;
+      }
       case CoachProfileAcquisitionField.TRAINING_MODALITY:
-        return this.first(normalized, [
-          ['GYM_STRENGTH', /academia|musculacao|\bforca\b/],
-          ['HOME_WORKOUT', /casa|home/],
-          ['RUNNING', /corrida|correr/],
-          ['CYCLING', /bike|bicicleta|ciclismo/],
-          ['CROSSFIT', /crossfit|box/],
-          ['WALKING', /caminhada|caminhar/],
-          ['GENERAL_FITNESS', /funcional|condicionamento geral/],
-        ]);
+        return this.affirmedModality(normalized);
       case CoachProfileAcquisitionField.TRAINING_EXPERIENCE:
         // "nunca treinei" is itself the answer; any other negated clause
         // ("não sou iniciante") never becomes the level it denies.
@@ -419,7 +425,9 @@ export class ProfileAnswerRecognizerService {
       case CoachProfileAcquisitionField.DESIRED_MEAL_COUNT:
         return this.integer(normalized, 'refeicoes?(?: (?:por|ao) dia)?');
       case CoachProfileAcquisitionField.SESSION_DURATION_MINUTES:
-        return this.duration(normalized) ?? quantityAnswer(normalized, 'MINUTES');
+        return (
+          this.duration(normalized) ?? quantityAnswer(normalized, 'MINUTES')
+        );
       case CoachProfileAcquisitionField.TRAINING_ENVIRONMENT:
         return this.trainingEnvironments(normalized)[0];
       case CoachProfileAcquisitionField.AVAILABLE_EQUIPMENT:
@@ -817,10 +825,16 @@ export class ProfileAnswerRecognizerService {
       });
       // Abbreviations ("seg, qua e sex") count only in a list of days, so a
       // verb such as "ter" is never read as Tuesday.
-      const abbreviations = [...value.matchAll(/\b(seg|ter|qua|qui|sex|sab|dom)\b/gu)];
+      const abbreviations = [
+        ...value.matchAll(/\b(seg|ter|qua|qui|sex|sab|dom)\b/gu),
+      ];
       if (abbreviations.length >= 2)
-        for (const [abbreviation] of clause.matchAll(/\b(?:seg|ter|qua|qui|sex|sab|dom)\b/gu))
-          days.add(order[names.findIndex((name) => name.startsWith(abbreviation))]);
+        for (const [abbreviation] of clause.matchAll(
+          /\b(?:seg|ter|qua|qui|sex|sab|dom)\b/gu,
+        ))
+          days.add(
+            order[names.findIndex((name) => name.startsWith(abbreviation))],
+          );
       return [...days];
     };
     // "não posso segunda; terça e quinta posso": denied days never enter.
@@ -911,6 +925,21 @@ export class ProfileAnswerRecognizerService {
       for (const item of mentioned(clause)) target.add(item);
     }
     return { affirmed, denied };
+  }
+
+  private affirmedModality(text: string): string | undefined {
+    const affirmed = this.affirmedText(text);
+    const options: readonly [string, RegExp][] = [
+      ['GYM_STRENGTH', /\b(?:academia|musculacao|forca)\b/u],
+      ['HOME_WORKOUT', /\b(?:casa|home)\b/u],
+      ['RUNNING', /\b(?:corrida|correr)\b/u],
+      ['CYCLING', /\b(?:bike|bicicleta|ciclismo)\b/u],
+      ['CROSSFIT', /\b(?:crossfit|box)\b/u],
+      ['WALKING', /\b(?:caminhada|caminhar)\b/u],
+      ['GENERAL_FITNESS', /\b(?:funcional|condicionamento geral)\b/u],
+    ];
+    const matches = options.filter(([, pattern]) => pattern.test(affirmed));
+    return matches.length === 1 ? matches[0][0] : undefined;
   }
 
   private affirmedText(value: string): string {

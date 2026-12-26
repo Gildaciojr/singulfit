@@ -121,6 +121,22 @@ describe('profile modality confirmation for any saved modality (B1/D2)', () => {
       ).toMatchObject({ disposition: 'RECOGNIZED', value });
     });
 
+    it.each([
+      ['Não quero academia, prefiro treinar em casa', 'HOME_WORKOUT'],
+      ['Não quero musculação, hoje vou correr', 'RUNNING'],
+      ['Casa não, prefiro o box', 'CROSSFIT'],
+      ['Hoje não vou correr, vou fazer musculação', 'GYM_STRENGTH'],
+    ])('respects the affirmed choice in "%s"', (answer, value) => {
+      expect(recognizer.recognizeModalityPrompt(asked('GYM_STRENGTH'), answer))
+        .toMatchObject({ disposition: 'RECOGNIZED', value });
+    });
+
+    it.each(['não quero academia', 'academia hoje e corrida no sábado', 'vou ao casamento'])(
+      'does not save a single modality for "%s"', answer => {
+        expect(recognizer.recognizeModalityPrompt(asked('GYM_STRENGTH'), answer).value).toBeUndefined();
+      },
+    );
+
     it('a plain "não" names no modality, so the question is asked again', () => {
       expect(
         recognizer.recognizeModalityPrompt(asked('CROSSFIT'), 'não')

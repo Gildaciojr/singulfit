@@ -167,6 +167,81 @@ export class EvolutionGateway {
     return this.parseConnectionState(payload, instanceName);
   }
 
+  async findAcceptedWorkout(
+    number: string,
+    text: string,
+  ): Promise<string | null> {
+    const jid = number.replace(/\D/g, '') + '@s.whatsapp.net';
+    const instance = encodeURIComponent(this.getInstanceName());
+    for (let page = 1; page <= 4; page++) {
+      const response = await fetch(
+        this.getBaseUrl() + '/chat/findMessages/' + instance,
+        {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(8000),
+          headers: {
+            apikey: this.getRequiredConfig('EVOLUTION_API_KEY'),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            where: { key: { remoteJid: jid, fromMe: true } },
+            page,
+            offset: 25,
+          }),
+        },
+      );
+      if (!response.ok)
+        throw new BadGatewayException('Consulta de envio indispon�vel');
+      const payload: unknown = await response.json();
+      if (
+        !this.isRecord(payload) ||
+        !this.isRecord(payload.messages) ||
+        !Array.isArray(payload.messages.records)
+      )
+        return null;
+      for (const row of payload.messages.records) {
+        if (
+          !this.isRecord(row) ||
+          !this.isRecord(row.key) ||
+          !this.isRecord(row.message)
+        )
+          continue;
+        const body =
+          row.message.conversation ??
+          (this.isRecord(row.message.extendedTextMessage)
+            ? row.message.extendedTextMessage.text
+            : null);
+        if (
+          body === text &&
+          row.key.fromMe === true &&
+          row.key.remoteJid === jid &&
+          typeof row.key.id === 'string' &&
+          row.key.id.trim() &&
+          [
+            row.status,
+            ...(Array.isArray(row.MessageUpdate)
+              ? row.MessageUpdate.filter((update) => this.isRecord(update)).map(
+                  (update) => update.status,
+                )
+              : []),
+          ].some((status) =>
+            ['SERVER_ACK', 'DELIVERY_ACK', 'READ', 'PLAYED'].includes(
+              String(status),
+            ),
+          )
+        )
+          return row.key.id;
+      }
+      if (
+        page >= Number(payload.messages.pages) ||
+        payload.messages.records.length < 25
+      )
+        break;
+    }
+    return null;
+  }
+
   async sendText(
     input: EvolutionSendTextInput,
   ): Promise<EvolutionSendTextResult> {

@@ -497,6 +497,11 @@ describe('V15 weekly slots engine admission, bounded repair and historical routi
     const program = JSON.parse(JSON.stringify(f.program)) as typeof f.program;
     for (const slot of Object.values(program.slots)) {
       Object.assign(slot.main, { budgetSeconds: 840 });
+      for (const [block, seconds] of [[slot.warmup, 240], [slot.cooldown, 120]] as const) {
+        if (!block) throw new Error('missing preparation phase');
+        Object.assign(block, {budgetSeconds: seconds});
+        Object.assign(block.activities[0], {seconds});
+      }
     }
     const s = await subject([JSON.stringify(program)], 'HOME', true);
     const input = {

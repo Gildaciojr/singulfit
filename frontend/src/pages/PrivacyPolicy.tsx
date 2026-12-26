@@ -28,7 +28,7 @@ export default function PrivacyPolicy() {
             armazenamos e tratamos as informações quando você utiliza nossos
             serviços via WhatsApp, site ou checkout web. O responsável pelo
             serviço é Blackstore, CNPJ 52.820.702/0001-15. O canal para
-            privacidade e atendimento é atendimento@singulfit.com.br.
+            privacidade e atendimento é suporte@singulfit.com.br.
           </p>
 
           {/* 1. INFORMAÇÕES COLETADAS */}
@@ -170,10 +170,10 @@ export default function PrivacyPolicy() {
             <p className="mt-4">
               Contato:{" "}
               <a
-                href="mailto:atendimento@singulfit.com.br"
+                href="mailto:suporte@singulfit.com.br"
                 className="text-primary underline"
               >
-                atendimento@singulfit.com.br
+                suporte@singulfit.com.br
               </a>
             </p>
           </article>

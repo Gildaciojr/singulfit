@@ -48,7 +48,13 @@ function repeatedProgram(clock: WeeklyProgramBlock['clock'], sets: number) {
       JSON.stringify(program),
       fixture.context,
       fixture.strategy,
-      fixture.blueprint,
+      // Dose is under test; a single-set circuit is shorter than the target.
+      {
+        ...fixture.blueprint,
+        slots: fixture.blueprint.slots.map(
+          ({ targetSeconds: _, ...slot }) => slot,
+        ),
+      },
       fixture.blueprint.requestText,
       preserveAuthored ? { circuitDosePolicy: 'PRESERVE_AUTHORED_V1' } : {},
     );

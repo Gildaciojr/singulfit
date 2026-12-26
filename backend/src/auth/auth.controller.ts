@@ -5,6 +5,7 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { LogoutDto } from './dto/logout.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from './decorators/current-user.decorator';
 import type { AuthenticatedUser } from './interfaces/jwt-auth-payload.interface';
@@ -24,6 +25,16 @@ export class AuthController {
   @Post('login')
   async login(@Body() body: LoginDto, @Req() request: Request) {
     return this.authService.login(body, this.getRequestMetadata(request));
+  }
+
+  /** Simple recovery: e-mail + registered WhatsApp; stricter rate limit. */
+  @Post('reset-password')
+  @Throttle({ default: { limit: 5, ttl: 15 * 60_000 } })
+  async resetPassword(@Body() body: ResetPasswordDto, @Req() request: Request) {
+    return this.authService.resetPassword(
+      body,
+      this.getRequestMetadata(request),
+    );
   }
 
   @Post('refresh')

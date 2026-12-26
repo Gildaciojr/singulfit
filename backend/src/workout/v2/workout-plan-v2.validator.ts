@@ -1,3 +1,4 @@
+import { explicitlySharedDay } from './dated-workout-sessions';
 import { Injectable } from '@nestjs/common';
 import { WorkoutWeekday } from '@prisma/client';
 import { workoutCandidatePublicTextIssues } from './workout-public-text.policy';
@@ -90,12 +91,85 @@ export class WorkoutPlanV2Validator {
     const activities = new Map<string, WorkoutActivityV2>();
     const weekdays = new Set<string>();
     for (const session of candidate.sessions) {
+      const slot = context.datedSessions?.[session.sequence - 1];
+      const sessionStrategy = slot
+        ? {
+            ...strategy,
+            modality: slot.modality,
+            authorizedEquipment:
+              slot.equipment ??
+              (slot.modality === 'HOME_WORKOUT'
+                ? ['BODYWEIGHT' as const]
+                : strategy.authorizedEquipment),
+          }
+        : strategy;
+      if (context.datedSessions) {
+        if (slot && evaluateExecutionSafety)
+          issues.push(
+            ...workoutExecutableProgrammingIssues(
+              { ...candidate, modality: slot.modality, sessions: [session] },
+              context,
+              sessionStrategy,
+              semanticRevision >= 15 ? 15 : 13,
+            ),
+          );
+        if (slot)
+          issues.push(
+            ...workoutModalityPlanIssues(
+              { ...candidate, sessions: [session] },
+              sessionStrategy,
+              semanticRevision,
+            ),
+          );
+        const activities = session.blocks
+          .filter(
+            (block) => block.type !== 'COOLDOWN' && block.type !== 'WARM_UP',
+          )
+          .flatMap((block) => block.activities);
+        if (
+          !slot ||
+          slot.weekday !== session.weekday ||
+          !activities.some((activity) =>
+            slot.modality === 'GYM_STRENGTH'
+              ? activity.kind === 'STRENGTH'
+              : slot.modality === 'RUNNING'
+                ? activity.kind === 'ENDURANCE' && activity.mode === 'RUN'
+                : slot.modality === 'HOME_WORKOUT'
+                  ? activity.equipment.every((item) =>
+                      sessionStrategy.authorizedEquipment.includes(item),
+                    )
+                  : session.blocks.some(
+                      (block) =>
+                        [
+                          'CONDITIONING',
+                          'SKILL',
+                          'WEIGHTLIFTING',
+                          'GYMNASTICS',
+                          'INTERVAL',
+                        ].includes(block.type) &&
+                        block.activities.includes(activity),
+                    ),
+          )
+        )
+          this.add(
+            issues,
+            'MODALITY_ACTIVITY_CONFLICT',
+            'ERROR',
+            session.sessionKey,
+          );
+      }
       if (requireWeekdays && !session.weekday)
         this.add(issues, 'WEEKDAY_REQUIRED', 'ERROR', session.sessionKey);
       if (session.weekday) {
         if (!Object.values(WorkoutWeekday).includes(session.weekday))
           this.add(issues, 'INVALID_PARAMETER', 'ERROR', session.sessionKey);
-        if (weekdays.has(session.weekday))
+        if (
+          weekdays.has(session.weekday) &&
+          !explicitlySharedDay(
+            context.datedSessions,
+            candidate.sessions.map((s) => s.weekday),
+          )
+        )
           this.add(issues, 'DUPLICATE_WEEKDAY', 'ERROR', session.sessionKey);
         weekdays.add(session.weekday);
         const available = context.training.availableTrainingDays;
@@ -263,7 +337,7 @@ export class WorkoutPlanV2Validator {
           }
           this.unique(keys, activity.activityKey, issues);
           activities.set(activity.activityKey, activity);
-          this.activity(activity, context, strategy, issues);
+          this.activity(activity, context, sessionStrategy, issues);
         }
       }
     }

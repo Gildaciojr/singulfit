@@ -270,7 +270,12 @@ describe('Workout human presentation', () => {
       estimatedDurationMinutes: 15.333333333333334,
     };
     const text = new WorkoutPlanV2Formatter().formatSession(session);
-    expect(text).toContain('~15 min');
+    expect(text).toContain('~15min20');
+    const [summary] = new WorkoutPlanV2Formatter().format({
+      ...qualityPlan(),
+      sessions: [session, {...session, sequence: 2, estimatedDurationMinutes: 16}],
+    });
+    expect(summary).toContain('Sessão 1: ~15min20 · Sessão 2: ~16 min');
     expect(text).not.toMatch(/\d\.\d{2,}/u);
     const plan = { ...qualityPlan(), sessions: [session] };
     const parts = new WorkoutPlanV2Formatter().format(plan);

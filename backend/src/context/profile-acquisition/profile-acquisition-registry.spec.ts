@@ -24,6 +24,19 @@ describe('Structured profile acquisition registry and recognition', () => {
   }
 
   it.each([
+    'minha esposa quer emagrecer',
+    'n\u00e3o quero perder gordura',
+    'talvez ganhar massa',
+    'perder peso ou ganhar massa',
+  ])('does not commit an unresolved goal: %s', (answer) => {
+    expect(
+      recognizer.recognize(specification('PRIMARY_GOAL'), answer).value,
+    ).toBeUndefined();
+  });
+  it.each([
+    ['PRIMARY_GOAL', 'Quero ganhar massa muscular', 'MUSCLE_GAIN'],
+    ['PRIMARY_GOAL', 'perder gordura', 'WEIGHT_LOSS'],
+    ['PRIMARY_GOAL', 'manter meu peso', 'MAINTENANCE'],
     ['TRAINING_MODALITY', 'academia', 'GYM_STRENGTH'],
     ['TRAINING_ENVIRONMENT', 'academia normal', 'FULL_GYM'],
     ['TRAINING_ENVIRONMENT', 'treino numa academia', 'FULL_GYM'],

@@ -3056,6 +3056,36 @@ describe('ProfileAcquisitionInternalRolloutService', () => {
       return { s, capture, mutation, published };
     }
 
+    it('saves a missing weight and resumes the same workout', async () => {
+      const t = withRealRecognition(CoachProfileAcquisitionField.CURRENT_WEIGHT, 'SINGLE_CHOICE', 'estou com 67,5 kg');
+      await expect(t.capture()).resolves.toMatchObject({
+        persisted: true, continuationMessageId: 'answer-id',
+        originalRequestMessageId: 'workout-request-id', originalIntent: 'WORKOUT',
+      });
+      expect(t.mutation()).toMatchObject({userId:owner,field:'CURRENT_WEIGHT',value:'67.5'});
+    });
+
+    it('saves a free-text goal and continues the original workout request', async () => {
+      const field = CoachProfileAcquisitionField.PRIMARY_GOAL;
+      const t = withRealRecognition(
+        field,
+        'SINGLE_CHOICE',
+        'Quero perder gordura',
+      );
+      await expect(t.capture()).resolves.toMatchObject({
+        handled: true,
+        persisted: true,
+        originalIntent: 'WORKOUT',
+        continuationMessageId: 'answer-id',
+        originalRequestMessageId: 'workout-request-id',
+      });
+      expect(t.mutation()).toMatchObject({
+        userId: owner,
+        field,
+        value: 'WEIGHT_LOSS',
+      });
+    });
+
     it.each([
       ['WALKING_OFFER', 'sim', 'WALKING'],
       ['WALKING_OFFER', 'caminhada', 'WALKING'],

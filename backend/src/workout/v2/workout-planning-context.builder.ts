@@ -47,6 +47,9 @@ export class WorkoutPlanningContextBuilder {
         recognized.runningTransitionPermission ?? 'UNSPECIFIED',
       runningTransitionAuthorized:
         recognized.runningTransitionPermission === 'ALLOW',
+      ...(recognized.datedSessions && {
+        datedSessions: recognized.datedSessions,
+      }),
       schemaVersion: 2,
       artifactType: input.artifactType,
       modality:

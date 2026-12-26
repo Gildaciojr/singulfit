@@ -32,6 +32,10 @@ import { ConversationGoalPlannerService } from '../../context/conversation-goal-
 import { CurrentNutritionPlanReaderService } from '../../diet/current-nutrition-plan-reader.service';
 import { NutritionPlanV2PersistenceValidator } from '../../diet/v2/persistence/nutrition-plan-v2-persistence.validator';
 import { WorkoutPlanV2Parser } from './workout-plan-v2.parser';
+import { weeklyProgramFixture } from './workout-weekly-program.fixtures';
+import { buildWorkoutWeeklyBlueprint } from './workout-weekly-program.contract';
+import { compileWorkoutWeeklyProgram } from './workout-weekly-program.compiler';
+import type { GenerateWorkoutPlanV2Input } from './workout-planning-generation.contract';
 import { GenerateWorkoutPlanV2InputBuilder } from './generate-workout-plan-v2-input.builder';
 import { WorkoutPlanV2Validator } from './workout-plan-v2.validator';
 import { WorkoutPlanningStrategyService } from './workout-planning-strategy.service';
@@ -58,9 +62,26 @@ import { WORKOUT_PLAN_GENERATION } from '../../entitlements/entitlement.constant
 import { CoachCommandService } from '../../automation/coach-command.service';
 import { AUTOMATION_RULE_CODES } from '../../automation/automation.constants';
 
-const url = process.env.SINGULFIT_P0_INTEGRATION_DATABASE_URL;
+import { CoachPlanningExecutionService } from '../../automation/coach-planning-execution.service';
+import { CoachPlanningExecutionDispatcherService } from '../../automation/coach-planning-execution-dispatcher.service';
+import { LegacyCoachIntentAdapter } from '../../automation/legacy-coach-intent.adapter';
+import { PlanningExecutionRoutePolicyService } from '../../automation/planning-execution-route-policy.service';
+import { AutomationService } from '../../automation/automation.service';
+import { CoachProactiveSchedulePolicy } from '../../automation/coach-proactive-schedule.policy';
+import { ACTIVATION_ONBOARDING_PROFILE_SOURCE_KEY } from '../../activation/activation-onboarding.constants';
+
+const dockerUrl = process.env.SINGULFIT_RESUME_LOCAL_DATABASE_URL;
+if (
+  dockerUrl &&
+  !/^postgresql:\/\/postgres:[a-zA-Z0-9_]+@127\.0\.0\.1:55493\/resume_test$/u.test(
+    dockerUrl,
+  )
+)
+  throw new Error('Expected the dedicated local resume test database');
+const url = dockerUrl ?? process.env.SINGULFIT_P0_INTEGRATION_DATABASE_URL;
 if (
   url &&
+  !dockerUrl &&
   (process.env.SINGULFIT_P0_ISOLATION !== 'NO_NETWORK_DISPOSABLE' ||
     !/^postgresql:\/\/sf_p0_local:[a-zA-Z0-9_]+@127\.0\.0\.1:5432\/sf_p0_closure\?schema=public$/u.test(
       url,
@@ -178,6 +199,16 @@ if (
       >`
       SELECT version(), current_setting('data_directory') AS directory, current_database() AS database,
         current_user AS role, inet_server_addr()::text AS address, inet_server_port() AS port`;
+      if (dockerUrl) {
+        expect(identity).toMatchObject({
+          database: 'resume_test',
+          role: 'postgres',
+          port: 5432,
+        });
+        expect(identity.version).toContain('PostgreSQL 16.');
+        verifiedDatabase = true;
+        return;
+      }
       expect(identity.version).toContain('PostgreSQL 16.15');
       expect(identity.directory.replace(/\\/gu, '/')).toMatch(
         /\/singulfit-workout-p0-pg16-20261014\/pgdata$/u,
@@ -324,12 +355,15 @@ if (
       if (!command) throw new Error('Synthetic profile answer not recognized');
       return mutation.execute(command);
     }
-    async function pendingPlan(replay?: {
-      candidate: GeneratedWorkoutPlanV2Candidate;
-      context: WorkoutPlanningContext;
-      strategy: WorkoutPlanningStrategy;
-    }): Promise<PersistWorkoutPlanV2Input> {
-      await completeOnboarding();
+    async function pendingPlan(
+      replay?: {
+        candidate: GeneratedWorkoutPlanV2Candidate;
+        context: WorkoutPlanningContext;
+        strategy: WorkoutPlanningStrategy;
+      },
+      profileAlreadyReady = false,
+    ): Promise<PersistWorkoutPlanV2Input> {
+      if (!profileAlreadyReady) await completeOnboarding();
       const profile = await prisma.fitnessProfile.findUniqueOrThrow({
         where: { userId },
       });
@@ -622,6 +656,357 @@ if (
         expect(await prisma.workoutPlan.count({ where: { userId } })).toBe(0);
       },
     );
+    function workoutCommands(generate: (input: {generationInput: GenerateWorkoutPlanV2Input}) => Promise<unknown>) {
+      const dispatcher = new CoachPlanningExecutionDispatcherService(
+        {} as never,
+        {} as never,
+        {} as never,
+        undefined,
+        undefined,
+        { execute: generate } as never,
+        new WorkoutPlanV2Formatter(),
+      );
+      const planning = new CoachPlanningExecutionService(
+        dispatcher,
+        builder,
+        new LegacyCoachIntentAdapter(),
+        new CoachAdaptiveProfileCollectorService(),
+        new ConversationGoalPlannerService(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        new PlanningExecutionRoutePolicyService({} as never),
+        undefined,
+        db,
+        undefined,
+        undefined,
+        new GenerateWorkoutPlanV2InputBuilder(builder, db),
+      );
+      return new CoachCommandService(
+        db,
+        planning,
+        bus,
+        { execute: jest.fn() } as never,
+        undefined,
+        undefined,
+        undefined,
+        acquisition,
+      );
+    }
+
+    it('delivers dated CrossFit and home sessions for an ordinary paying customer', async () => {
+      await completeOnboarding();
+      expect(
+        await prisma.user.findUniqueOrThrow({
+          where: { id: userId },
+          select: { role: true, onboardingCompleted: true },
+        }),
+      ).toEqual({ role: 'USER', onboardingCompleted: true });
+      await setField('TRAINING_EXPERIENCE', 'iniciante');
+      await setField('SESSION_DURATION_MINUTES', '30 minutos');
+      await setField('WEEKLY_FREQUENCY', '2 vezes');
+      await prisma.coachProfileFieldValue.create({
+        data: {
+          userId,
+          field: 'PHYSICAL_LIMITATIONS',
+          valueType: 'TEXT_LIST',
+          textListValue: [],
+          status: 'CONFIRMED',
+          source: 'USER_REPORTED',
+          confirmationState: 'CONFIRMED',
+          confirmedAt: at,
+          definitionVersion: 1,
+          referenceDate: at,
+          operationKey: 'dated-confirmed-limitations',
+        },
+      });
+      const source = await prisma.message.create({
+        data: {
+          conversationId,
+          direction: 'INBOUND',
+          type: 'TEXT',
+          content: 'crossfit hoje e amanhã em casa sem equipamento',
+          timestamp: new Date('2026-12-23T15:00:00Z'),
+        },
+      });
+      const generate = jest.fn(async ({generationInput}:{generationInput:GenerateWorkoutPlanV2Input}) => {
+        const datedSessions = generationInput.recognizedContext?.datedSessions;
+        expect(datedSessions?.map(s => [s.modality,s.date,s.equipment])).toEqual([
+          ['CROSSFIT','2026-12-23',['BODYWEIGHT']],['HOME_WORKOUT','2026-12-24',['BODYWEIGHT']]
+        ]);
+        const home = weeklyProgramFixture('HOME');
+        const days = datedSessions!.map(s=>s.weekday);
+        const schedule = {status:'CONFIRMED' as const,value:days};
+        const context = {...home.context, datedSessions, modality:{status:'CONFIRMED' as const,value:'GENERAL_FITNESS' as const},
+          training:{...home.context.training,scheduledTrainingDays:schedule,availableTrainingDays:schedule}};
+        const strategy = {...home.strategy,datedSessions,modality:'GENERAL_FITNESS' as const,sessionCount:2,authorizedEquipment:['BODYWEIGHT'] as const};
+        const blueprint = buildWorkoutWeeklyBlueprint(context,strategy,source.content);
+        const program = {...home.program,weeklyDesign:'VARIED',slots:{session_1:weeklyProgramFixture('CROSSFIT').program.slots.session_1,session_2:home.program.slots.session_1}};
+        const candidate = compileWorkoutWeeklyProgram(JSON.stringify(program),context,strategy,blueprint);
+        const result = await persistence.persist(await pendingPlan({candidate,context,strategy},true));
+        return {kind:'GENERATED',document:result.aggregate.document,projection:result.aggregate};
+      });
+      const commands = workoutCommands(generate);
+      const result = await commands.processTextMessage({
+        userId,
+        messageId: source.id,
+      });
+      await commands.processTextMessage({ userId, messageId: source.id });
+      const replies = await prisma.coachMessage.findMany({
+        where: { userId, context: { path: ['messageId'], equals: source.id } },
+        select: { content: true },
+      });
+      const prompts = await prisma.outboundMessage.count({
+        where: {
+          userId,
+          sourceMessageId: source.id,
+          responseType: 'PROFILE_ACQUISITION',
+        },
+      });
+      const plans = await prisma.workoutPlan.count({ where: { userId } });
+      const scheduled = await prisma.scheduledMessage.findMany({
+        where: {
+          userId,
+          context: { path: ['sourceMessageId'], equals: source.id },
+        },
+        orderBy: { scheduledFor: 'asc' },
+      });
+      const wire = jest.fn(
+        async (_message: { number: string; text: string }) => ({
+          externalMessageId: 'local-receiver-' + ++serial,
+        }),
+      );
+      const sender = new AutomationService(
+        db,
+        {} as never,
+        {} as never,
+        { sendText: wire } as never,
+        new SubscriptionAccessService(db),
+        bus,
+        {} as never,
+        {} as never,
+        new CoachProactiveSchedulePolicy(),
+      );
+      for (let retry = 0; retry < 2; retry++) {
+        for (const part of scheduled)
+          await sender.sendScheduledMessage(
+            part.id,
+            new Date(Math.max(Date.now(), part.scheduledFor.getTime()) + 1000),
+          );
+      }
+      expect({
+        intent: result.intent,
+        prompts,
+        generations: generate.mock.calls.length,
+        plans,
+        replies: replies.map((r) => r.content),
+        wire: wire.mock.calls.map(([m]) => m.text),
+      }).toEqual({
+        intent: 'WORKOUT',
+        prompts: 0,
+        generations: 1,
+        plans: 1,
+        replies: expect.any(Array),
+        wire: expect.arrayContaining([
+          expect.stringContaining('CrossFit'),
+          expect.stringContaining('Treino em casa'),
+        ]),
+      });
+      const generated = await generate.mock.results[0].value;
+      const weekdays = generated.document.sessions.map(session =>
+        generated.projection.days.find(day => day.dayNumber === session.sequence)?.weekday ?? null);
+      expect(weekdays).toEqual(['WEDNESDAY', 'THURSDAY']);
+      const expected = new WorkoutPlanV2Formatter().format(generated.document, {weekdays}).join('\n\n').trimEnd();
+      expect(expected).toContain('23/12/2026');
+      expect(expected).toContain('24/12/2026');
+      const sent = wire.mock.calls.map(([message]) => message.text.split('\n\nRef. ')[0]);
+      expect(sent.filter(text => text !== 'Recebi seu pedido de treino.')).toEqual(chunkWorkoutWhatsApp(expected, 3400));
+    });
+    it.each([
+      ['Academia', 'Monte meu treino de academia', 'GYM_STRENGTH', 'GYM_BEGINNER'],
+      ['Corrida', 'Quero um treino para correr na rua', 'RUNNING', 'RUNNING'],
+      ['CrossFit', 'Monte um treino de CrossFit para mim', 'CROSSFIT', 'CROSSFIT'],
+      ['Casa', 'Monte meu treino em casa sem equipamento', 'HOME_WORKOUT', 'HOME'],
+    ] as const)('ordinary customer: %s asks only for missing weight and receives the requested workout once', async (label, request, modality, scenario) => {
+      await prisma.user.update({
+        where: { id: userId },
+        data: { onboardingCompleted: true },
+      });
+      await prisma.conversationMemory.create({
+        data: {
+          userId,
+          memoryType: 'LONG_TERM',
+          sourceKey: ACTIVATION_ONBOARDING_PROFILE_SOURCE_KEY,
+          summary: 'Onboarding concluído',
+          relevanceScore: 1,
+          generatedAt: at,
+          content: {
+            profile: {
+              gender: 'FEMALE',
+              birthDate: '1990-08-15',
+              heightCm: 165,
+              targetWeightKg: '72',
+              activityLevel: 'LIGHT',
+              goal: 'WEIGHT_LOSS',
+            },
+          },
+        },
+      });
+      const inbound = (content: string) =>
+        prisma.message.create({
+          data: {
+            conversationId,
+            direction: 'INBOUND',
+            type: 'TEXT',
+            content,
+            timestamp: new Date(),
+          },
+        });
+      const generate = jest.fn(async ({generationInput}: {generationInput: GenerateWorkoutPlanV2Input}) => {
+        expect(generationInput.recognizedContext?.modality).toMatchObject({value:modality});
+        const fixture = weeklyProgramFixture(scenario);
+        const candidate = compileWorkoutWeeklyProgram(JSON.stringify(fixture.program),fixture.context,fixture.strategy,fixture.blueprint);
+        expect(candidate.modality).toBe(modality);
+        const result = await persistence.persist(
+          await pendingPlan({...fixture,candidate}, true),
+        );
+        return {
+          kind: 'GENERATED',
+          document: result.aggregate.document,
+          projection: result.aggregate,
+        };
+      });
+      const commands = workoutCommands(generate);
+      expect((await prisma.user.findUniqueOrThrow({where:{id:userId}})).role).toBe('USER');
+      await setField('TRAINING_MODALITY', modality === 'HOME_WORKOUT' ? 'Em casa' : label);
+      if (modality === 'RUNNING') await setField('CURRENT_RUNNING_DISTANCE','2 km');
+      await setField('TRAINING_EXPERIENCE', 'iniciante');
+      await setField('WEEKLY_FREQUENCY', '3 vezes');
+      await setField('SESSION_DURATION_MINUTES', '30 minutos');
+      await prisma.coachProfileFieldValue.create({
+        data: {
+          userId,
+          field: 'PHYSICAL_LIMITATIONS',
+          valueType: 'TEXT_LIST',
+          textListValue: [],
+          status: 'CONFIRMED',
+          source: 'USER_REPORTED',
+          confirmationState: 'CONFIRMED',
+          confirmedAt: at,
+          definitionVersion: 1,
+          referenceDate: at,
+          operationKey: 'local-confirmed-limitations',
+        },
+      });
+      await setField('AVAILABLE_TRAINING_DAYS', 'segunda quarta sexta');
+      const root = await inbound(request);
+      expect(await commands.processTextMessage({ userId, messageId: root.id })).toMatchObject({intent:'WORKOUT'});
+      const prompts = await prisma.outboundMessage.findMany({
+        where: { userId, sourceMessageId: root.id },
+      });
+      expect(prompts.map((p) => p.content)).toEqual(['Quanto você pesa hoje?']);
+      await prisma.outboundMessage.update({
+        where: { id: prompts[0].id },
+        data: {
+          status: 'SENT',
+          sentAt: new Date(),
+          externalMessageId: 'test-question',
+        },
+      });
+      await acquisition.afterOutboundSent(prompts[0].id);
+      const answer = await inbound('Estou com 78,5 kg');
+      const resume = await acquisition.captureActiveResponse({
+        userId,
+        messageId: answer.id,
+      });
+      expect(resume).toMatchObject({
+        persisted: true,
+        originalRequestMessageId: root.id,
+        continuationMessageId: answer.id,
+        originalIntent: 'WORKOUT',
+      });
+      const continuation = {
+        userId,
+        messageId: resume.continuationMessageId!,
+        planningContinuation: {
+          originalRequestMessageId: resume.originalRequestMessageId!,
+          intent: 'WORKOUT' as const,
+        },
+      };
+      await commands.processTextMessage(continuation);
+      await commands.processTextMessage(continuation);
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(await prisma.outboundMessage.count({where:{userId,responseType:'PROFILE_ACQUISITION'}})).toBe(1);
+      const profile = await prisma.fitnessProfile.findUniqueOrThrow({
+        where: { userId },
+      });
+      expect(profile.currentWeightKg.toString()).toBe('78.5');
+      expect(profile.heightCm).toBe(165);
+      expect(await prisma.workoutPlan.count({ where: { userId } })).toBe(1);
+      const parts = await prisma.scheduledMessage.findMany({
+        where: {
+          userId,
+          AND: [
+            { context: { path: ['sourceMessageId'], equals: answer.id } },
+            { context: { path: ['source'], equals: 'WHATSAPP_COACH_COMMAND' } },
+          ],
+        },
+        orderBy: { scheduledFor: 'asc' },
+      });
+      const generated = await generate.mock.results[0].value;
+      expect(generated.document.modality).toBe(modality);
+      const expectedText = new WorkoutPlanV2Formatter()
+        .format(generated.document, {
+          weekdays: generated.document.sessions.map(
+            (session) =>
+              generated.projection.days.find(
+                (day) => day.dayNumber === session.sequence,
+              )?.weekday ?? null,
+          ),
+        })
+        .join('\n\n')
+        .trimEnd();
+      expect(parts.map((part) => part.content)).toEqual(
+        chunkWorkoutWhatsApp(expectedText, 3400),
+      );
+      expect(parts.length).toBeGreaterThan(0);
+      const sendText = jest.fn(
+        async (_wire: { number: string; text: string }) => ({
+          externalMessageId: 'local-wire-' + ++serial,
+        }),
+      );
+      const sender = new AutomationService(
+        db,
+        {} as never,
+        {} as never,
+        { sendText } as never,
+        new SubscriptionAccessService(db),
+        bus,
+        {} as never,
+        {} as never,
+        new CoachProactiveSchedulePolicy(),
+      );
+      for (let pass = 0; pass < 2; pass++) {
+        for (const part of parts)
+          await sender.sendScheduledMessage(
+            part.id,
+            new Date(Date.now() + 60000),
+          );
+      }
+      expect(
+        sendText.mock.calls.map(([wire]) => wire.text.split('\n\nRef. ')[0]),
+      ).toEqual(parts.map((p) => p.content));
+      expect(
+        await prisma.scheduledMessage.count({
+          where: { id: { in: parts.map((p) => p.id) }, status: 'SENT' },
+        }),
+      ).toBe(parts.length);
+    });
     it('commits plan, AIJob, usage and outbox atomically and delivers persisted content once on replay', async () => {
       const input = await pendingPlan();
       const first = await persistence.persist(input);

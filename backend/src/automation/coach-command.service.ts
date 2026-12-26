@@ -1370,7 +1370,10 @@ export class CoachCommandService {
         where: {
           userId: input.userId,
           automationRuleId: rule.id,
-          context: { path: ['sourceMessageId'], equals: input.messageId },
+          AND: [
+            { context: { path: ['sourceMessageId'], equals: input.messageId } },
+            { context: { path: ['source'], equals: 'WHATSAPP_COACH_COMMAND' } },
+          ],
         },
         orderBy: [{ scheduledFor: 'asc' }, { id: 'asc' }],
         select: { id: true, scheduledFor: true, context: true },

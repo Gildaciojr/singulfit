@@ -337,7 +337,7 @@ export function projectWorkoutActivity(
   activity: WorkoutActivityV2,
 ): WorkoutPublicActivityProjection {
   const timedLocomotion = isExecutableWorkoutTimedLocomotion(activity);
-  const supportedName =
+  const verified =
     (timedLocomotion
       ? publicBoundary.projectStructuredText(activity.name)
       : null) ??
@@ -351,6 +351,12 @@ export function projectWorkoutActivity(
     ).length
       ? publicBoundary.projectStructuredText(activity.name)
       : null);
+  const supportedName =
+    verified?.replace(/agachamento goblet com halter(es)?/giu, (_, plural) =>
+      plural
+        ? 'Agachamento com halteres junto ao peito'
+        : 'Agachamento com halter junto ao peito',
+    ) ?? null;
   // Endurance's executable mode is structured; no textual mode/equipment modifier is needed.
   const displayName =
     activity.kind === 'ENDURANCE'

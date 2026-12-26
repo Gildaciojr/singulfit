@@ -19,6 +19,7 @@ describe('CoachAdminController', () => {
     const controller = new CoachAdminController(
       coach as unknown as CoachIntelligenceService,
       experience as unknown as CoachExperienceService,
+      {} as import('./automation.service').AutomationService,
     );
     const query = { limit: 25 };
 

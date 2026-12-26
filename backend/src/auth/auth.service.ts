@@ -11,6 +11,7 @@ import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { LogoutDto } from './dto/logout.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 import { AuthRequestMetadata } from './interfaces/auth-request-metadata.interface';
 import { JwtTokenService } from './services/jwt-token.service';
 import { AuthSessionsService } from './services/auth-sessions.service';
@@ -136,6 +137,64 @@ export class AuthService {
       user: authenticatedUser,
       tokens,
     };
+  }
+
+  /**
+   * Simple password recovery, without e-mail or SMS: the customer proves the
+   * account with its e-mail AND the WhatsApp number registered on it. The
+   * answer never says which of the two did not match. Every previous session
+   * is revoked and a new one is opened.
+   */
+  async resetPassword(
+    data: ResetPasswordDto,
+    metadata: AuthRequestMetadata = {},
+  ) {
+    // Same e-mail lookup as login (the checkout already sends it lowercased).
+    const user = await this.usersService.findByEmailForPasswordReset(
+      data.email.trim(),
+    );
+    const typed = data.phone.replace(/\D/g, '');
+    const matches = (stored: string | null | undefined) => {
+      const digits = (stored ?? '').replace(/\D/g, '');
+      return (
+        typed.length >= 10 &&
+        digits.length >= 10 &&
+        (digits === typed ||
+          digits.endsWith(typed) ||
+          typed.endsWith(digits))
+      );
+    };
+    if (
+      !user ||
+      !user.isActive ||
+      !(matches(user.phone) || matches(user.phoneE164))
+    ) {
+      throw new UnauthorizedException(
+        'Não encontramos uma conta com esse e-mail e esse WhatsApp.',
+      );
+    }
+    const passwordHash = await bcrypt.hash(
+      data.newPassword,
+      AuthService.PASSWORD_SALT_ROUNDS,
+    );
+    await this.usersService.resetPassword(user.id, passwordHash);
+    const tokens = await this.createAuthenticatedSession(
+      user.id,
+      user.role,
+      metadata,
+    );
+    await this.auditService.record({
+      userId: user.id,
+      action: 'PASSWORD_RESET',
+      entityType: AUDIT_ENTITY.USER,
+      entityId: user.id,
+      metadata: {
+        method: 'EMAIL_AND_WHATSAPP_MATCH',
+        ipAddress: metadata.ipAddress ?? null,
+        userAgent: metadata.userAgent ?? null,
+      },
+    });
+    return { tokens };
   }
 
   async refresh(data: RefreshTokenDto, metadata: AuthRequestMetadata = {}) {

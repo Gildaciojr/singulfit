@@ -36,6 +36,7 @@ import {
   PixPaymentResponse,
   registerCheckout,
   loginCheckout,
+  resetCheckoutPassword,
   refreshCheckoutSession,
 } from "@/lib/api";
 import { encryptPagBankCard, loadPagBankSdk } from "@/lib/pagbank-sdk";
@@ -117,6 +118,8 @@ export default function Checkout() {
   const queryClient = useQueryClient();
   const [loginMode, setLoginMode] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
+  const [resetMode, setResetMode] = useState(false);
+  const [resetPhone, setResetPhone] = useState("");
   const pixRequestInFlight = useRef(false);
   const params = useParams<CheckoutRouteParams>();
   const navigate = useNavigate();
@@ -382,6 +385,38 @@ export default function Checkout() {
     }
   }
 
+  async function submitPasswordReset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoggingIn(true);
+    try {
+      const result = await resetCheckoutPassword(
+        form.email.trim().toLowerCase(),
+        resetPhone,
+        form.password,
+      );
+      clearCheckoutSession();
+      setForm((current) => ({ ...current, password: "" }));
+      setResetPhone("");
+      setResetMode(false);
+      setPixPayment(null);
+      setCreditCardPayment(null);
+      handleTokenRefresh(result.tokens);
+      setPollingStartedAt(Date.now());
+      toast({
+        title: "Senha alterada",
+        description: "Você já entrou na sua conta com a nova senha.",
+      });
+    } catch (error: unknown) {
+      toast({
+        title: "Não foi possível alterar a senha",
+        description: errorMessage(error),
+        variant: "destructive",
+      });
+    } finally {
+      setLoggingIn(false);
+    }
+  }
+
   async function submitLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoggingIn(true);
@@ -591,11 +626,18 @@ export default function Checkout() {
           {!accessToken && loginMode ? (
             <Card>
               <CardContent className="p-5">
-                <h2 className="text-2xl font-bold">Entre na sua conta</h2>
+                <h2 className="text-2xl font-bold">
+                  {resetMode ? "Criar uma nova senha" : "Entre na sua conta"}
+                </h2>
                 <p className="mt-2 text-sm">
-                  Retome seu pagamento ou renove mantendo seu histórico.
+                  {resetMode
+                    ? "Informe o e-mail e o WhatsApp da sua conta e escolha a nova senha."
+                    : "Retome seu pagamento ou renove mantendo seu histórico."}
                 </p>
-                <form onSubmit={submitLogin} className="mt-5 grid gap-3">
+                <form
+                  onSubmit={resetMode ? submitPasswordReset : submitLogin}
+                  className="mt-5 grid gap-3"
+                >
                   <Label htmlFor="account-email">E-mail</Label>
                   <Input
                     id="account-email"
@@ -607,11 +649,33 @@ export default function Checkout() {
                       updateField("email", event.target.value)
                     }
                   />
-                  <Label htmlFor="account-password">Senha</Label>
+                  {resetMode ? (
+                    <>
+                      <Label htmlFor="account-phone">
+                        WhatsApp cadastrado (com DDD)
+                      </Label>
+                      <Input
+                        id="account-phone"
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
+                        required
+                        value={resetPhone}
+                        onChange={(event) => setResetPhone(event.target.value)}
+                      />
+                    </>
+                  ) : null}
+                  <Label htmlFor="account-password">
+                    {resetMode ? "Nova senha (mínimo 8 caracteres)" : "Senha"}
+                  </Label>
                   <Input
                     id="account-password"
                     type="password"
-                    autoComplete="current-password"
+                    autoComplete={
+                      resetMode ? "new-password" : "current-password"
+                    }
+                    minLength={resetMode ? 8 : undefined}
+                    maxLength={resetMode ? 72 : undefined}
                     required
                     value={form.password}
                     onChange={(event) =>
@@ -619,18 +683,39 @@ export default function Checkout() {
                     }
                   />
                   <Button type="submit" disabled={loggingIn}>
-                    {loggingIn ? "Entrando..." : "Entrar e continuar"}
+                    {loggingIn
+                      ? resetMode
+                        ? "Salvando..."
+                        : "Entrando..."
+                      : resetMode
+                        ? "Salvar nova senha e entrar"
+                        : "Entrar e continuar"}
                   </Button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetMode((current) => !current);
+                      setForm((current) => ({ ...current, password: "" }));
+                    }}
+                    className="rounded text-left text-sm text-emerald-900 underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                  >
+                    {resetMode
+                      ? "Lembrei a senha, voltar para o login"
+                      : "Esqueci minha senha"}
+                  </button>
                   <a
-                    href="mailto:atendimento@singulfit.com.br"
+                    href="mailto:suporte@singulfit.com.br"
                     className="rounded text-sm text-emerald-900 underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
                   >
-                    Esqueceu sua senha? Fale com o atendimento
+                    Precisa de ajuda? suporte@singulfit.com.br
                   </a>
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setLoginMode(false)}
+                    onClick={() => {
+                      setResetMode(false);
+                      setLoginMode(false);
+                    }}
                   >
                     Voltar
                   </Button>

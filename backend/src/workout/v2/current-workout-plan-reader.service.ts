@@ -1,3 +1,7 @@
+import {
+  datedModalityLabels,
+  explicitlySharedDay,
+} from './dated-workout-sessions';
 import { Injectable } from '@nestjs/common';
 import { projectWorkoutHeading } from './workout-public-projection';
 import { workoutCandidatePublicTextIssues } from './workout-public-text.policy';
@@ -233,6 +237,15 @@ export class CurrentWorkoutPlanReaderService {
     if (selection.kind === 'REST_DAY') {
       return `Não há sessão programada para ${this.weekdayLabel(selection.weekday)} no seu plano atual. É um dia de descanso.`;
     }
+    if (selection.kind === 'SESSIONS')
+      return selection.sessions
+        .map((session) => {
+          const slot =
+            result.plan.document.strategy.datedSessions![session.sequence - 1];
+          const title = datedModalityLabels[slot.modality];
+          return title + '\n' + this.formatSession(session);
+        })
+        .join('\n\n');
     if (selection.kind === 'SESSION')
       return this.formatSession(selection.session);
     return [
@@ -636,6 +649,24 @@ export class CurrentWorkoutPlanReaderService {
     plan: CurrentWorkoutPlanV2,
     weekday: WorkoutWeekday,
   ): WorkoutPlanReadSelection {
+    if (
+      explicitlySharedDay(
+        plan.document.strategy?.datedSessions,
+        plan.calendar.map((e) => e.weekday),
+      ) &&
+      plan.document.sessions.length === 2 &&
+      plan.document.sessions.every(
+        (s, i) =>
+          s.sequence === i + 1 &&
+          plan.calendar.some(
+            (e) => e.sessionSequence === s.sequence && e.weekday === s.weekday,
+          ),
+      )
+    ) {
+      return plan.calendar[0].weekday === weekday
+        ? { kind: 'SESSIONS', sessions: plan.document.sessions }
+        : { kind: 'REST_DAY', weekday };
+    }
     if (
       plan.calendar.length !== plan.document.sessions.length ||
       plan.calendar.some((entry) => entry.weekday === null) ||

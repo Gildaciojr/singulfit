@@ -1,3 +1,4 @@
+import { datedModalityLabels } from './dated-workout-sessions';
 import type { WorkoutWeekday } from '@prisma/client';
 import { isDeepStrictEqual } from 'node:util';
 import type {
@@ -199,10 +200,16 @@ export function weeklyProgramRunningTextFindings(
  * evidence. A durable blueprint frozen before it existed (or before its wording
  * changed) must still compile after a deploy, so it is excluded from the
  * freshness comparison; every other fact is still compared strictly. */
-function withoutModelRules(blueprint: WorkoutWeeklyBlueprint): unknown {
+function withoutModelRules(
+  blueprint: WorkoutWeeklyBlueprint,
+  legacyDuration = false,
+): unknown {
   const { rules: omitted, ...facts } = blueprint.facts;
   void omitted;
-  return { ...blueprint, facts };
+  const slots = legacyDuration
+    ? blueprint.slots.map(({ targetSeconds, ...slot }) => slot)
+    : blueprint.slots;
+  return { ...blueprint, facts, slots };
 }
 export interface WorkoutWeeklyCompilationOptions {
   /** Frozen on new operations. Unmarked historical replays retain their dose policy. */
@@ -227,6 +234,7 @@ export function compileWorkoutWeeklyProgram(
       structuredClone(
         withoutModelRules(
           buildWorkoutWeeklyBlueprint(context, strategy, requestText),
+          blueprint.slots.every((slot) => slot.targetSeconds === undefined),
         ),
       ),
     )
@@ -292,6 +300,7 @@ export function compileWorkoutWeeklyProgram(
     'SUNDAY',
   ];
   const sessions = blueprint.slots.map((slot, i) => {
+    const modality = slot.modality ?? blueprint.modality;
     const authored = program.slots[slot.key];
     const main = authored.main;
     const covers = (focus: string) =>
@@ -335,8 +344,7 @@ export function compileWorkoutWeeklyProgram(
           : 1;
     if (
       !blueprint.targeted &&
-      (blueprint.modality === 'GYM_STRENGTH' ||
-        blueprint.modality === 'HOME_WORKOUT') &&
+      (modality === 'GYM_STRENGTH' || modality === 'HOME_WORKOUT') &&
       sets * repeats > (beginner ? 16 : 24)
     )
       errors.push(
@@ -351,8 +359,7 @@ export function compileWorkoutWeeklyProgram(
     // session (a few minutes of work in a 20+ minute slot). Repairable.
     if (
       !blueprint.targeted &&
-      (blueprint.modality === 'GYM_STRENGTH' ||
-        blueprint.modality === 'HOME_WORKOUT') &&
+      (modality === 'GYM_STRENGTH' || modality === 'HOME_WORKOUT') &&
       main.clock.format === 'ROUNDS' &&
       main.clock.rounds === 1 &&
       2 * circuitRoundSeconds(main) <= main.budgetSeconds
@@ -434,12 +441,11 @@ export function compileWorkoutWeeklyProgram(
             ? 'WARM_UP'
             : phase === 'cooldown'
               ? 'COOLDOWN'
-              : blueprint.modality === 'GYM_STRENGTH' ||
-                  blueprint.modality === 'HOME_WORKOUT'
+              : modality === 'GYM_STRENGTH' || modality === 'HOME_WORKOUT'
                 ? 'STRENGTH'
-                : blueprint.modality === 'CROSSFIT'
+                : modality === 'CROSSFIT'
                   ? 'CONDITIONING'
-                  : blueprint.modality === 'MOBILITY'
+                  : modality === 'MOBILITY'
                     ? 'MOBILITY'
                     : (strategy.requiredBlocks.find(
                         (type) =>
@@ -464,7 +470,14 @@ export function compileWorkoutWeeklyProgram(
       });
     return {
       weekday: slot.weekday ?? weekdays[i],
-      label: authored.label,
+      label:
+        slot.date && slot.modality
+          ? [
+              slot.date.split('-').reverse().join('/'),
+              datedModalityLabels[slot.modality],
+              authored.label,
+            ].join(' — ')
+          : authored.label,
       blocks,
       progression: [],
     };
@@ -561,6 +574,27 @@ export function compileWorkoutWeeklyProgram(
     throw new WorkoutDraftCompilationError(errors);
   }
   const candidate = compileDraft();
+  const durationIssues = candidate.sessions.flatMap((session, index) => {
+    const slot = blueprint.slots[index];
+    const observed = Math.round(session.estimatedDurationMinutes * 60);
+    return slot.targetSeconds && observed < slot.targetSeconds - 60
+      ? [
+          issue(
+            slot.key,
+            'SESSION_BELOW_REQUESTED_DURATION',
+            'PRESCRIPTION',
+            'INVALID_PARAMETER',
+            {
+              observed,
+              maximum: slot.targetSeconds,
+              unit: 'SECONDS',
+            },
+          ),
+        ]
+      : [];
+  });
+  if (durationIssues.length)
+    throw new WorkoutDraftCompilationError(durationIssues);
   // Positional compile keys are mechanical; never expose an invented weekday.
   return {
     ...candidate,

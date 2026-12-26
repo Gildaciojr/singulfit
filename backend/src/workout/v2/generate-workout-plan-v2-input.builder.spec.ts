@@ -42,14 +42,62 @@ describe('GenerateWorkoutPlanV2InputBuilder', () => {
       ]),
     });
   });
-  it.each([
-    'academia hoje, corrida no sábado',
-    'musculação hoje, corrida no sábado',
-  ])('asks before selecting between dated activities: %s', async (message) => {
-    await expect(builder.resolveDeclaredContext(message)).rejects.toThrow(
-      'Qual modalidade',
-    );
+  it('builds one weekly request with two dated sessions in the user timezone', async () => {
+    const result = await builder.build({
+      userId: 'user',
+      profileId: 'profile',
+      snapshot,
+      requestId: 'request',
+      referenceDate: new Date('2026-12-24T01:00:00Z'),
+      currentMessage: 'academia hoje e corrida no s\u00e1bado',
+    });
+    expect(result.generationInput.recognizedContext).toMatchObject({
+      datedSessions: [
+        { date: '2026-12-23', weekday: 'WEDNESDAY', modality: 'GYM_STRENGTH' },
+        { date: '2026-12-26', weekday: 'SATURDAY', modality: 'RUNNING' },
+      ],
+      weeklyFrequency: { value: 2 },
+      scheduledTrainingDays: ['WEDNESDAY', 'SATURDAY'],
+    });
   });
+
+  it('builds a single generation request for CrossFit today and home tomorrow', async () => {
+    const result = await builder.build({
+      userId: 'user',
+      profileId: 'profile',
+      snapshot,
+      requestId: 'two-sessions',
+      referenceDate: new Date('2027-01-01T01:00:00Z'),
+      currentMessage: 'crossfit hoje e amanh\u00e3 em casa com halteres',
+    });
+    expect(result.generationInput.recognizedContext).toMatchObject({
+      datedSessions: [
+        { date: '2026-12-31', modality: 'CROSSFIT' },
+        {
+          date: '2027-01-01',
+          modality: 'HOME_WORKOUT',
+          equipment: ['BODYWEIGHT', 'DUMBBELL'],
+        },
+      ],
+      weeklyFrequency: { value: 2 },
+    });
+  });
+
+  it.each([
+    'Quero treinar em casa, tenho pouco espa\u00e7o e n\u00e3o sei o nome dos exerc\u00edcios',
+    'Quero treinar em casa, talvez tenha halteres',
+    'Quero treinar em casa, tem um aparelho que n\u00e3o sei usar',
+  ])(
+    'plans with bodyweight when the home inventory is unclear: %s',
+    (message) => {
+      const result = builder.recognizeDeclaredContext(message);
+      expect(result.environment).toMatchObject({ value: 'HOME' });
+      expect(result.equipment).toEqual({
+        status: 'INFERRED',
+        value: ['BODYWEIGHT'],
+      });
+    },
+  );
 
   it('passes current knee pain alongside running to the safety policy', async () => {
     const context = await builder.resolveDeclaredContext(

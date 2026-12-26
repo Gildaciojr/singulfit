@@ -96,10 +96,10 @@ export default function Terms() {
             <p className="mt-4">
               Para dúvidas, cancelamento ou reembolso, escreva para{" "}
               <a
-                href="mailto:atendimento@singulfit.com.br"
+                href="mailto:suporte@singulfit.com.br"
                 className="text-primary underline"
               >
-                atendimento@singulfit.com.br
+                suporte@singulfit.com.br
               </a>
               . A contratação pela internet preserva o direito de arrependimento
               no prazo legal de sete dias, observadas as regras aplicáveis. O

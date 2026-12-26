@@ -1,3 +1,7 @@
+import {
+  datedModalityLabels,
+  type DatedWorkoutSession,
+} from './dated-workout-sessions';
 import { Injectable } from '@nestjs/common';
 import { presentWorkoutMetric } from './workout-prescription.policy';
 import {
@@ -85,14 +89,6 @@ function clock(totalSeconds: number): string {
     : `${minutes} min`;
 }
 
-/** Whole minutes; rounded to 5 above 10 min so estimates never look robotic. */
-function approximateMinutes(minutes: number): number {
-  if (!Number.isFinite(minutes) || minutes <= 0) return 0;
-  return minutes >= 10
-    ? Math.max(10, Math.round(minutes / 5) * 5)
-    : Math.max(1, Math.round(minutes));
-}
-
 function activitySeconds(activity: WorkoutActivityV2): number {
   if (activity.kind === 'TIMED') return activity.durationSeconds;
   if (activity.kind === 'ENDURANCE') return activity.durationMinutes * 60;
@@ -129,31 +125,37 @@ export class WorkoutPlanV2Formatter {
     const days = (context.weekdays ?? [])
       .map((day) => (day ? SHORT_DAYS[day] : undefined))
       .filter((day): day is string => Boolean(day));
-    const estimates = plan.sessions
-      .map((session) => session.estimatedDurationMinutes)
-      .filter((value) => Number.isFinite(value) && value > 0);
-    // The user's declared (or disclosed proposed) duration wins over estimates.
-    const minutes =
-      plan.strategy.sessionDurationMinutes.status !== 'NOT_SET'
-        ? Math.round(plan.strategy.sessionDurationMinutes.value)
-        : estimates.length
-          ? approximateMinutes(
-              estimates.reduce((sum, value) => sum + value, 0) /
-                estimates.length,
-            )
-          : 0;
+    const durations = plan.sessions.map((session) =>
+      Number.isFinite(session.estimatedDurationMinutes) &&
+      session.estimatedDurationMinutes > 0
+        ? clock(session.estimatedDurationMinutes * 60)
+        : null,
+    );
+    const durationSummary = durations.every(
+      (duration) => duration === durations[0],
+    )
+      ? durations[0] && `~${durations[0]} por sessão`
+      : durations
+          .map(
+            (duration, index) =>
+              duration && `Sessão ${index + 1}: ~${duration}`,
+          )
+          .filter(Boolean)
+          .join(' · ');
     const objectives = [
       plan.objective,
       ...(plan.secondaryObjectives ?? []),
     ].map((objective) => this.objective(objective));
     const summary = [
-      this.place(plan),
+      plan.strategy.datedSessions?.length
+        ? 'Treinos programados'
+        : this.place(plan),
       ...(plan.sessions.length
         ? [
             `${plan.sessions.length}x por semana${days.length === plan.sessions.length ? ` (${days.join(', ')})` : ''}`,
           ]
         : []),
-      ...(minutes ? [`~${minutes} min`] : []),
+      ...(durationSummary ? [durationSummary] : []),
       `foco em ${objectives.join(' + ')}`,
     ].join(' · ');
     const header = this.publicText(`${title}\n${summary}`);
@@ -166,6 +168,7 @@ export class WorkoutPlanV2Formatter {
           ' — ',
           DAYS[context.weekdays?.[index] ?? ''],
           plan.strategy,
+          plan.strategy.datedSessions?.[session.sequence - 1],
         )}`,
       );
     const progression = [
@@ -196,6 +199,7 @@ export class WorkoutPlanV2Formatter {
     separator = ' — ',
     weekday?: string,
     constraints?: WorkoutPublicTextConstraints,
+    dated?: DatedWorkoutSession,
   ): string {
     const boundary = constraints ?? {
       authorizedEquipment: [
@@ -221,10 +225,18 @@ export class WorkoutPlanV2Formatter {
       ).length
     )
       return 'Não consegui apresentar essa sessão com segurança.';
-    const focus = this.publicHeading(session.label, '', session.sequence);
-    const minutes = approximateMinutes(session.estimatedDurationMinutes);
+    const focus = dated
+      ? [
+          dated.date.split('-').reverse().join('/'),
+          datedModalityLabels[dated.modality],
+        ].join(' — ')
+      : this.publicHeading(session.label, '', session.sequence);
+    const minutes =
+      session.estimatedDurationMinutes > 0
+        ? clock(session.estimatedDurationMinutes * 60)
+        : null;
     const heading = this.publicText(
-      `📅 *${weekday ?? `Sessão ${session.sequence}`}*${focus ? `${separator}${focus}` : ''}${minutes ? ` · ~${minutes} min` : ''}`,
+      `📅 *${weekday ?? `Sessão ${session.sequence}`}*${focus ? `${separator}${focus}` : ''}${minutes ? ` · ~${minutes}` : ''}`,
     );
     let ordinal = 0;
     const blocks = session.blocks

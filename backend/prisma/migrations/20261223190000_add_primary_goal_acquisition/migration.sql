@@ -1,0 +1,1 @@
+ALTER TYPE "CoachProfileAcquisitionField" ADD VALUE IF NOT EXISTS 'PRIMARY_GOAL';

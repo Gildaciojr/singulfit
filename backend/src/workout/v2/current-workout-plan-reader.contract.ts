@@ -56,6 +56,7 @@ export type CurrentWorkoutPlanReadResult =
 
 export type WorkoutPlanReadSelection =
   | Readonly<{ kind: 'FULL_PLAN' }>
+  | Readonly<{ kind: 'SESSIONS'; sessions: readonly WorkoutSessionV2[] }>
   | Readonly<{ kind: 'SESSION'; session: WorkoutSessionV2 }>
   | Readonly<{ kind: 'REST_DAY'; weekday: WorkoutWeekday }>
   | Readonly<{ kind: 'CLARIFICATION'; message: string }>

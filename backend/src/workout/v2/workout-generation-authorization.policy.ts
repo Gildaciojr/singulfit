@@ -1,3 +1,4 @@
+import { requestFactClauses } from '../../context/profile-acquisition/request-fact-interpretation';
 import {
   CONVERSATION_GOAL,
   type ConversationGoalDecision,
@@ -29,9 +30,10 @@ export function isThirdPartyWorkoutRequest(text: string): boolean {
   return (
     (/\b(?:para|pra|pro)\s+(?:a\s+|o\s+)?(?:minha|meu|minhas|meus|sua|seu)\s+(?:esposa|mulher|marido|namorad[oa]|noiv[oa]|filh[oa]s?|irmaos?|irmas?|mae|pai|amig[oa]s?|cliente|clientes|alun[oa]s?|vizinh[oa]|colega|prim[oa]|ti[oa]|avo|sogr[oa])\b/u.test(
       folded,
-    ) || /\b(?:para|pra)\s+(?:ele|ela|eles|elas)\b/u.test(folded))
+    ) ||
+      /\b(?:para|pra)\s+(?:ele|ela|eles|elas)\b/u.test(folded)) &&
     // "pra mim e pra minha esposa" still includes the customer's own plan.
-    && !/\b(?:pra|para)\s+(?:mim|nos)\b/u.test(folded)
+    !/\b(?:pra|para)\s+(?:mim|nos)\b/u.test(folded)
   );
 }
 
@@ -49,6 +51,32 @@ export function isWorkoutEffectAuthorized(
       !affirmativePlanningText(text).includes(affirmativePlanningText(request)))
   )
     return false;
+  // An interpretation cannot turn a third person's wish into the customer's request.
+  const clauses = requestFactClauses(text);
+  if (
+    clauses.length &&
+    clauses.every((clause) => clause.subject === 'THIRD_PARTY')
+  )
+    return false;
+  const fold = (value: string) =>
+    value
+      .normalize('NFD')
+      .replace(/\p{Diacritic}/gu, '')
+      .toLowerCase();
+  const parts = fold(text).split(/[,;.!?]|\b(?:mas|porem)\b/u);
+  const refusesTraining = (part: string) =>
+    /\bnao\s+(?:quero|vou|pretendo|gostaria de)\s+treinar\b/u.test(part);
+  if (parts.some(refusesTraining)) {
+    const requestedSeparately = parts.some((part) => {
+      if (
+        refusesTraining(part) ||
+        (request !== text && !part.includes(fold(request)))
+      )
+        return false;
+      return isWorkoutEffectAuthorized(part.trim());
+    });
+    if (!requestedSeparately) return false;
+  }
   if (semantic?.interpreted === true)
     // A model may quote only the verb/object and omit the subject qualifier.
     // The complete owned turn must still pass the third-party veto.

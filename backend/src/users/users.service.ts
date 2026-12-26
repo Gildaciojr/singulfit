@@ -91,6 +91,34 @@ export class UsersService {
     });
   }
 
+  /** Identity check for the self-service password reset (no secrets returned). */
+  async findByEmailForPasswordReset(email: string) {
+    return this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        role: true,
+        isActive: true,
+        phone: true,
+        phoneE164: true,
+      },
+    });
+  }
+
+  /** Replace the password and revoke every open session of the account. */
+  async resetPassword(userId: string, passwordHash: string) {
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash },
+      }),
+      this.prisma.authSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
+  }
+
   async findByEmailForAuth(email: string) {
     return this.prisma.user.findUnique({
       where: { email },

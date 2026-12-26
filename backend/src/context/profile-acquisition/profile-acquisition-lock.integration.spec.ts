@@ -1,3 +1,11 @@
+import { CoachProfileSnapshotBuilder } from '../coach-profile-snapshot.builder';
+import { CoachProfileAcquisitionProjectionService } from './coach-profile-acquisition-projection.service';
+import { CoachAdaptiveProfileCollectorService } from '../coach-adaptive-profile-collector.service';
+import {
+  ProfileQuestionSpecificationService,
+  ProfileQuestionRealizerService,
+} from './profile-question.service';
+import { ProfileAnswerRecognizerService } from './profile-answer-recognizer.service';
 import { ConfigService } from '@nestjs/config';
 import {
   CoachProfileAcquisitionField,
@@ -51,6 +59,62 @@ describeIntegration('Profile acquisition advisory lock integration', () => {
   afterAll(async () => {
     await prisma.user.deleteMany({ where: { id: userId } });
     await prisma.$disconnect();
+  });
+
+  it('asks a completed-onboarding customer for the missing goal and rebuilds the planning profile from the saved answer', async () => {
+    await prisma.user.update({
+      where: { id: userId },
+      data: { onboardingCompleted: true },
+    });
+    const registry = new CoachProfileFieldRegistryService();
+    const builder = new CoachProfileSnapshotBuilder(
+      prisma as unknown as PrismaService,
+      new CoachProfileAcquisitionProjectionService(),
+      { getCurrent: async () => null } as never,
+    );
+    const at = new Date();
+    const snapshot = await builder.build(userId, at);
+    const decide = (profile: typeof snapshot) =>
+      new CoachAdaptiveProfileCollectorService().decide({
+        snapshot: profile,
+        intent: 'WORKOUT_PLAN_REQUEST',
+        conversationContext: {},
+        memory: { interactions: [] },
+        recentHistory: { currentLogicalTurn: 1, interactions: [] },
+      });
+    const spec = new ProfileQuestionSpecificationService(registry).fromDecision(
+      decide(snapshot),
+    )!;
+    expect(spec.field).toBe('PRIMARY_GOAL');
+    expect(new ProfileQuestionRealizerService().realize(spec).text).toContain(
+      'gostaria de alcan',
+    );
+    const answer = new ProfileAnswerRecognizerService(registry).recognize(
+      spec,
+      'ganhar massa muscular',
+    );
+    expect(answer.value).toBe('MUSCLE_GAIN');
+    const command = {
+      action: 'SET' as const,
+      userId,
+      field: CoachProfileAcquisitionField.PRIMARY_GOAL,
+      value: 'MUSCLE_GAIN' as const,
+      source: CoachProfileValueSource.USER_REPORTED,
+      confirmation: CoachProfileConfirmationState.CONFIRMED,
+      status: CoachProfileValueStatus.CONFIRMED,
+      referenceDate: at.toISOString(),
+      operationKey: 'goal-answer',
+      reason: 'INITIAL_ANSWER' as const,
+      definitionVersion: 1,
+    };
+    expect((await mutations.execute(command)).status).toBe('CREATED');
+    expect((await mutations.execute(command)).status).toBe('DUPLICATE');
+    const refreshed = await builder.build(userId, new Date());
+    expect(refreshed.training.primaryGoal).toMatchObject({
+      status: 'KNOWN',
+      value: 'MUSCLE_GAIN',
+    });
+    expect(decide(refreshed).selectedCandidate?.field).not.toBe('PRIMARY_GOAL');
   });
 
   it('keeps the blocking advisory lock scoped to the transaction', async () => {

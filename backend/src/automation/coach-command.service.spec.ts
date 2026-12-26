@@ -2024,7 +2024,7 @@ describe('CoachCommandService', () => {
       expect(gateway.sendText).toHaveBeenCalledTimes(1);
       expect(gateway.sendText).toHaveBeenCalledWith({
         number: 'local-test-only',
-        text: publicMessage.content,
+        text: publicMessage.content.trim() + '\n\nRef. ' + (delivery.context as Record<string, unknown>).deliveryReference,
       });
       expect(delivery.status).toBe(ScheduledMessageStatus.SENT);
     },

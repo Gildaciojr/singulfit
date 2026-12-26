@@ -369,6 +369,20 @@ export class IntegrationEventHandlersService implements OnModuleInit {
       )
         throw new DeliveryDeferredError(sent.id, sent.scheduledFor);
       const context = sent.context;
+      if (
+        sent.status === ScheduledMessageStatus.SENDING &&
+        sent.leaseExpiresAt instanceof Date &&
+        typeof context === 'object' &&
+        context !== null &&
+        !Array.isArray(context) &&
+        context.source === 'WHATSAPP_COACH_COMMAND' &&
+        typeof context.deliveryReference === 'string'
+      ) {
+        throw new DeliveryDeferredError(
+          sent.id,
+          new Date(Math.max(sent.leaseExpiresAt.getTime(), Date.now() + 1000)),
+        );
+      }
       const legacyMultipart =
         typeof context === 'object' &&
         context !== null &&

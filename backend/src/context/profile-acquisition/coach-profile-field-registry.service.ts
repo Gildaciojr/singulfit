@@ -52,6 +52,20 @@ function definition<TField extends CoachProfileAcquisitionField>(input: {
 }
 
 const FIELD_DEFINITIONS: CoachProfileFieldDefinitionMap = Object.freeze({
+  BIRTH_DATE: definition({ field: 'BIRTH_DATE', domain: 'TRAINING', valueType: 'TEXT', priority: 'CRITICAL', sensitivity: 'PERSONAL', consumers: [WORKOUT] }),
+  HEIGHT: definition({ field: 'HEIGHT', domain: 'TRAINING', valueType: 'TEXT', priority: 'CRITICAL', sensitivity: 'PERSONAL', consumers: [WORKOUT] }),
+  CURRENT_WEIGHT: definition({ field: 'CURRENT_WEIGHT', domain: 'TRAINING', valueType: 'TEXT', priority: 'CRITICAL', sensitivity: 'PERSONAL', consumers: [WORKOUT] }),
+  TARGET_WEIGHT: definition({ field: 'TARGET_WEIGHT', domain: 'TRAINING', valueType: 'TEXT', priority: 'CRITICAL', sensitivity: 'PERSONAL', consumers: [WORKOUT] }),
+  SEX: definition({ field: 'SEX', domain: 'TRAINING', valueType: 'TEXT', priority: 'CRITICAL', sensitivity: 'PERSONAL', consumers: [WORKOUT] }),
+  ACTIVITY_LEVEL: definition({ field: 'ACTIVITY_LEVEL', domain: 'TRAINING', valueType: 'TEXT', priority: 'CRITICAL', sensitivity: 'PERSONAL', consumers: [WORKOUT] }),
+  [CoachProfileAcquisitionField.PRIMARY_GOAL]: definition({
+    field: CoachProfileAcquisitionField.PRIMARY_GOAL,
+    domain: 'TRAINING',
+    valueType: CoachProfileValueType.TEXT,
+    priority: 'CRITICAL',
+    allowedOptions: ['WEIGHT_LOSS', 'MUSCLE_GAIN', 'MAINTENANCE'],
+    consumers: [SNAPSHOT, COLLECTOR, WORKOUT, NUTRITION],
+  }),
   [CoachProfileAcquisitionField.TRAINING_MODALITY]: definition({
     field: CoachProfileAcquisitionField.TRAINING_MODALITY,
     domain: 'TRAINING',

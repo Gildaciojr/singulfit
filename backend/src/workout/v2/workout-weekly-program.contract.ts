@@ -1,3 +1,4 @@
+import { explicitlySharedDay } from './dated-workout-sessions';
 import type { WorkoutWeekday } from '@prisma/client';
 import type { OpenAIJsonSchema } from '../../ai/interfaces/openai.interface';
 import type { WorkoutPlanningContext } from './workout-planning-context.contract';
@@ -155,9 +156,12 @@ export function workoutWeeklyModelRules(
         ]
       : []),
     'ENDURANCE: o nome deve concordar com mode (WALK só caminhada, nunca corrida ou trote; RUN corrida; CYCLE bicicleta); nunca escreva dois modos no nome, como "corrida ou caminhada" ou "séries de corrida com recuperação caminhando". Para intervalado de corrida e caminhada, use duas atividades ENDURANCE no mesmo bloco: uma RUN chamada "Corrida ..." e outra WALK chamada "Caminhada ...".',
+    'Se houver targetSeconds, planeje a sessão inteira para esse tempo, com margem de no máximo 60 segundos abaixo do alvo. Distribua toda a duração entre atividades, pausas e transições reais dentro dos limites por fase. Para SEQUENTIAL com repetições, reserve o tempo plausível de execução e pausas no budgetSeconds. Para atividades cronometradas, os segundos das doses e voltas determinam o tempo, independentemente do orçamento. Para CrossFit com vários movimentos, use AMRAP com ritmo confortável e pausas livres dentro do tempo principal, ou EMOM apenas quando ciclos × movimentos × 60 couber exatamente. Em AMRAP e FOR_TIME o número de voltas efetivamente concluídas é desconhecido: mantenha change=0 em todas as progressões, inclusive das atividades. Se o reparo apontar progressão inválida, preserve o relógio e remova apenas a progressão inválida. INTERVAL exige um único movimento TIMED. Por exemplo, para 30 minutos: 300 s de aquecimento + 1320 s de parte principal + 180 s de volta à calma. Use as fases do slot e confira a soma antes de responder. Não aumente intensidade nem volume além do nível autorizado.',
+    'Nomeie cada exercício em português cotidiano com o movimento e, se necessário, o apoio ou equipamento. Use flexão com joelhos no chão, por exemplo. Explique técnica e adaptações na instrução. Evite combinar nomes de variações diferentes.',
     'Orçamento de tempo: em cada bloco, a soma dos tempos deve ser menor ou igual a budgetSeconds do bloco. Atividade TIMED ou ENDURANCE conta seconds (por rodada quando format=ROUNDS, multiplicado por rounds); atividade RESISTANCE conta (sets - 1) x restSeconds mais sets x dose máxima quando a dose é em SEGUNDOS (dobrado por lado). No aquecimento e na volta à calma use poucas atividades curtas, com 1 série e restSeconds até 15. Corrida ou caminhada contínua usa format SEQUENTIAL com seconds menor ou igual a budgetSeconds, e a soma dos blocos da sessão não passa de maximumSeconds.',
     'Progressão: em state PROGRESS o aumento (change) deve ser no máximo 10% da base, que é a soma da métrica nas atividades do escopo vezes os ciclos; em um exercício isolado com 3 a 5 séries nenhum aumento inteiro de séries cabe em 10%, então use state MAINTAIN com change 0 e descreva a condição de progressão em texto. Só uma progressão por escopo pode ter change diferente de 0. Com restrição física ou sinal de segurança o teto é 0%: nunca use PROGRESS.',
     'Textos públicos: escreva frases completas; weeklyRationale até 350 caracteres e rationale e recovery até 250 (acima de 500 o texto é cortado no meio da frase e chega assim ao cliente).',
+    'Escolha os exercícios para o cliente e explique como fazer cada movimento em linguagem cotidiana. Aproveite a descrição do espaço e dos objetos disponíveis. Se um aparelho for desconhecido, escolha uma alternativa com os recursos conhecidos. Só peça uma descrição simples se isso mudar a segurança ou a viabilidade da sessão.',
   ]);
 }
 export interface WorkoutWeeklyBlueprint {
@@ -178,9 +182,13 @@ export interface WorkoutWeeklyBlueprint {
     readonly rules?: readonly string[];
   }>;
   readonly slots: readonly {
+    readonly modality?: import('./dated-workout-sessions').DatedWorkoutSession['modality'];
+    readonly equipment?: WorkoutPlanningStrategy['authorizedEquipment'];
+    readonly date?: string;
     readonly key: string;
     readonly weekday: WorkoutWeekday | null;
     readonly maximumSeconds: number;
+    readonly targetSeconds?: number;
     readonly focus: readonly string[];
     readonly phases: Readonly<Partial<Record<WeeklyPhase, number>>>;
   }[];
@@ -244,7 +252,8 @@ export function buildWorkoutWeeklyBlueprint(
   if (
     days &&
     (days.length !== strategy.sessionCount ||
-      new Set(days).size !== days.length)
+      (new Set(days).size !== days.length &&
+        !explicitlySharedDay(context.datedSessions, days)))
   )
     throw new Error('WORKOUT_WEEKLY_CALENDAR_CONFLICT');
   const seconds = Math.floor(duration.value * 60);
@@ -297,8 +306,15 @@ export function buildWorkoutWeeklyBlueprint(
       Array.from({ length: targeted ? 1 : strategy.sessionCount }, (_, i) =>
         Object.freeze({
           key: `session_${i + 1}`,
+          ...context.datedSessions?.[i],
           weekday: days?.[i] ?? null,
           maximumSeconds: seconds,
+          ...(duration.status === 'CONFIRMED' &&
+          !targeted &&
+          !context.safetySignals.length &&
+          !context.movementConstraints.length
+            ? { targetSeconds: seconds }
+            : {}),
           focus: Object.freeze(
             explicitSplit ? focus(clauses[i]?.[2] ?? '') : [],
           ),
@@ -435,7 +451,19 @@ export function workoutWeeklyProgramSchema(
       { type: 'null' },
     ],
   };
-  function activities(phase: WeeklyPhase, cap: number): Schema {
+  function activities(
+    phase: WeeklyPhase,
+    cap: number,
+    modality: WorkoutWeeklyBlueprint['modality'],
+  ): Schema {
+    const datedSlot = context.datedSessions?.find(
+      (slot) => slot.modality === modality,
+    );
+    const equipment =
+      datedSlot?.equipment ??
+      (datedSlot?.modality === 'HOME_WORKOUT'
+        ? ['BODYWEIGHT']
+        : blueprint.equipment);
     const candidates = activityChoices
       .filter((a) => {
         const kind = (objectProperties(a).kind.enum as string[])[0];
@@ -445,21 +473,19 @@ export function workoutWeeklyProgramSchema(
             kind === 'TIMED' || kind === 'MOBILITY' || kind === 'ENDURANCE'
           );
         if (
-          blueprint.modality === 'RUNNING' ||
-          blueprint.modality === 'WALKING' ||
-          blueprint.modality === 'CYCLING'
+          modality === 'RUNNING' ||
+          modality === 'WALKING' ||
+          modality === 'CYCLING'
         )
           return kind === 'ENDURANCE';
-        return blueprint.modality !== 'GYM_STRENGTH' || kind === 'RESISTANCE';
+        return modality !== 'GYM_STRENGTH' || kind === 'RESISTANCE';
       })
       .map((a) => {
         const properties = { ...objectProperties(a) };
         properties.equipment = {
           type: 'array',
-          maxItems: blueprint.equipment.length,
-          items: blueprint.equipment.length
-            ? enumeration(blueprint.equipment)
-            : { type: 'string' },
+          maxItems: equipment.length,
+          items: equipment.length ? enumeration(equipment) : { type: 'string' },
         };
         properties.intensity = enumeration(
           phase !== 'main' ||
@@ -489,12 +515,12 @@ export function workoutWeeklyProgramSchema(
           };
         if (properties.mode)
           properties.mode = enumeration(
-            blueprint.modality === 'WALKING' ||
-              (blueprint.modality === 'RUNNING' && phase !== 'main')
+            modality === 'WALKING' ||
+              (modality === 'RUNNING' && phase !== 'main')
               ? ['WALK']
-              : blueprint.modality === 'RUNNING'
+              : modality === 'RUNNING'
                 ? ['RUN', 'WALK']
-                : blueprint.modality === 'CYCLING'
+                : modality === 'CYCLING'
                   ? ['CYCLE']
                   : phase !== 'main'
                     ? ['WALK', 'CYCLE']
@@ -508,7 +534,7 @@ export function workoutWeeklyProgramSchema(
       })
       .flatMap((properties) => publicIdentityVariants(properties));
     const bounded =
-      blueprint.modality === 'RUNNING' && phase === 'main'
+      modality === 'RUNNING' && phase === 'main'
         ? candidates.flatMap((candidate) => {
             const properties = objectProperties(candidate);
             const walking = obj({
@@ -558,16 +584,27 @@ export function workoutWeeklyProgramSchema(
       items: { anyOf: bounded },
     };
   }
-  function phaseSchema(phase: WeeklyPhase, cap: number): Schema {
+  function phaseSchema(
+    phase: WeeklyPhase,
+    cap: number,
+    modality: WorkoutWeeklyBlueprint['modality'],
+  ): Schema {
     const sequential = obj({ format: enumeration(['SEQUENTIAL']) });
     const rounds = obj({
       format: enumeration(['ROUNDS']),
       rounds: integer(1, 30),
     });
+    // Each EMOM station occupies a full minute, including its rest.
+    const emomOptions = Array.from({length: beginner ? 6 : 8}, (_, i) => i + 1)
+      .flatMap(stations => {
+        const cycles = Math.floor(cap / (stations * 60));
+        return cycles >= 1 && cycles <= 60 && cap - cycles * stations * 60 <= 60
+          ? [`${stations} estações × ${cycles} voltas`] : [];
+      });
     const clocks =
       phase !== 'main' || blueprint.targeted
         ? [sequential]
-        : blueprint.modality === 'CROSSFIT'
+        : modality === 'CROSSFIT'
           ? [
               rounds,
               obj({ format: enumeration(['AMRAP']) }),
@@ -580,7 +617,7 @@ export function workoutWeeklyProgramSchema(
                 cycles: {
                   ...integer(1, 60),
                   description:
-                    'Rotações completas: cada rotação dura 1 minuto por atividade do bloco.',
+                     `Conte 1 minuto por atividade, incluindo execução e pausa. Para preencher este bloco: ${emomOptions.join('; ') || 'escolha outro formato'}. Cada dose por estação cabe em 60 segundos. Preserve o nível e escolha outro formato se nenhuma combinação for adequada.`,
                 },
               }),
               obj({
@@ -600,8 +637,8 @@ export function workoutWeeklyProgramSchema(
       },
       clock: { anyOf: clocks },
       activities: repeated
-        ? describeDosePerRound(activities(phase, cap))
-        : activities(phase, cap),
+        ? describeDosePerRound(activities(phase, cap, modality))
+        : activities(phase, cap, modality),
     });
   }
   const definitions: Record<string, Schema> = {};
@@ -616,8 +653,13 @@ export function workoutWeeklyProgramSchema(
           Object.entries(slot.phases).map(([phase, cap]) => [
             phase,
             (() => {
-              definitions[phase] = phaseSchema(phase as WeeklyPhase, cap);
-              return { $ref: `#/$defs/${phase}` };
+              const key = slot.modality ? slot.key + phase : phase;
+              definitions[key] = phaseSchema(
+                phase as WeeklyPhase,
+                cap,
+                slot.modality ?? blueprint.modality,
+              );
+              return { $ref: `#/$defs/${key}` };
             })(),
           ]),
         ),
@@ -657,7 +699,10 @@ export function resolveWeeklyProgramSchema(
     if (!value || typeof value !== 'object') return value;
     const node = value as Readonly<Record<string, unknown>>;
     if (typeof node.$ref === 'string') {
-      const key = /^#\/\$defs\/(warmup|main|cooldown)$/u.exec(node.$ref)?.[1];
+      const key =
+        /^#\/\$defs\/((?:session_[1-7])?(?:warmup|main|cooldown))$/u.exec(
+          node.$ref,
+        )?.[1];
       if (!key || !definitions[key])
         throw new Error('WEEKLY_SCHEMA_REFERENCE_INVALID');
       return expand(definitions[key], depth + 1);

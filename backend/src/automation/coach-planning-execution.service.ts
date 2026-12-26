@@ -1,8 +1,10 @@
+import { datedWorkoutSessions } from '../workout/v2/dated-workout-sessions';
 import { WorkoutPostGenerationValidationError } from '../workout/v2/workout-planning-engine-v2.service';
 import { WorkoutDraftCompilationError } from '../workout/v2/workout-v14.compiler';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { isWorkoutMutationRequest } from './workout-mutation-request.policy';
 import { describePlanningFailure, redactedStack } from './planning-failure-log';
+import { MissingWorkoutProfileDetail, recoverWorkoutFitnessProfile } from '../workout/v2/recover-workout-fitness-profile';
 import {
   canGenerateWorkout,
   isWorkoutEffectAuthorized,
@@ -603,14 +605,14 @@ export class CoachPlanningExecutionService {
     });
     const dispatch = Object.freeze({
       content:
-        error instanceof WorkoutModalityQuestion
+        error instanceof WorkoutModalityQuestion || error instanceof MissingWorkoutProfileDetail
           ? error.message
           : this.failureMessage(error, 'WORKOUT'),
       executor: 'FAILURE_FALLBACK' as const,
       generationCompleted: false,
       fallbackApplied: false,
       workoutDisposition:
-        error instanceof WorkoutModalityQuestion
+        error instanceof WorkoutModalityQuestion || error instanceof MissingWorkoutProfileDetail
           ? ('CLARIFICATION' as const)
           : ('BLOCKED' as const),
     });
@@ -620,7 +622,7 @@ export class CoachPlanningExecutionService {
       responseRequired: true,
       ...(error instanceof WorkoutModalityQuestion
         ? { clarificationField: 'TRAINING_MODALITY' as const }
-        : {}),
+        : error instanceof MissingWorkoutProfileDetail ? { clarificationField: error.field } : {}),
       selectedSource: 'WORKOUT_V2' as const,
       decision: null,
       nutritionReasoning: null,
@@ -855,6 +857,10 @@ export class CoachPlanningExecutionService {
       : runtime?.suppressCurrentGoalResolution
         ? undefined
         : this.goalEngine?.resolveCurrentMessage(runtime?.currentMessage);
+    if (intent === 'WORKOUT' && runtime && !runtime.profileId && this.prisma?.user && await this.authorizeWorkoutEffect(userId, runtime)) {
+      const profileId = await recoverWorkoutFitnessProfile(this.prisma, userId, new Date(referenceDate));
+      if (profileId) runtime = { ...runtime, profileId };
+    }
     const canonicalSnapshot = await this.snapshotBuilder.build(
       userId,
       referenceDate,
@@ -881,7 +887,17 @@ export class CoachPlanningExecutionService {
     const answeredModality = workoutRequest
       ? await this.modalityAnsweredAfterRequest(userId, runtime)
       : null;
+    const zone = snapshot.conversation?.timezone;
+    const dated =
+      intent === 'WORKOUT' && !readRequested && !answeredModality
+        ? datedWorkoutSessions(
+            runtime?.currentMessage ?? '',
+            new Date(referenceDate),
+            zone?.status === 'KNOWN' ? zone.value : 'America/Sao_Paulo',
+          )
+        : undefined;
     if (
+      !dated &&
       workoutRequest &&
       !answeredModality &&
       runtime?.planningDecision?.workoutModalityResolution &&
@@ -894,16 +910,21 @@ export class CoachPlanningExecutionService {
       ? this.answeredModalityResolution(answeredModality)
       : runtime?.planningDecision?.workoutModalityResolution;
     const baseWorkoutContext =
-      workoutRequest && this.workoutPlanningInputBuilder
-        ? supplied
-          ? await this.workoutPlanningInputBuilder.resolveDeclaredContext(
-              runtime?.currentMessage,
-              supplied,
-            )
-          : await this.workoutPlanningInputBuilder.resolveDeclaredContext(
-              runtime?.currentMessage,
-            )
-        : undefined;
+      dated && this.workoutPlanningInputBuilder
+        ? await this.workoutPlanningInputBuilder.resolveDatedContext(
+            runtime?.currentMessage,
+            dated,
+          )
+        : workoutRequest && this.workoutPlanningInputBuilder
+          ? supplied
+            ? await this.workoutPlanningInputBuilder.resolveDeclaredContext(
+                runtime?.currentMessage,
+                supplied,
+              )
+            : await this.workoutPlanningInputBuilder.resolveDeclaredContext(
+                runtime?.currentMessage,
+              )
+          : undefined;
     let mutation: WorkoutPlanMutationResolution = Object.freeze({
       status: 'NOT_A_MUTATION' as const,
     });
@@ -1076,7 +1097,11 @@ export class CoachPlanningExecutionService {
         ? stored.value
         : null;
     return runningPlanningGate({
-      declaredModality,
+      declaredModality: declared?.datedSessions?.some(
+        (session) => session.modality === 'RUNNING',
+      )
+        ? 'RUNNING'
+        : declaredModality,
       profileModality,
       profileModalityExplicit:
         declaredModality !== null || profileModality === null
@@ -1757,7 +1782,7 @@ export class CoachPlanningExecutionService {
         modality?.value === WORKOUT_MODALITY.RUNNING &&
         recognized.objective?.status !== 'NOT_SET' &&
         recognized.objective?.value === 'COMPLETE_DISTANCE',
-      requiresWorkoutCalendar,
+      requiresWorkoutCalendar: requiresWorkoutCalendar && !recognized.datedSessions?.length,
     });
   }
 

@@ -93,6 +93,13 @@ export type Weekday =
   | 'SUNDAY';
 
 export interface CoachProfileFieldValueMap {
+  readonly [CoachProfileAcquisitionField.BIRTH_DATE]: string;
+  readonly [CoachProfileAcquisitionField.HEIGHT]: string;
+  readonly [CoachProfileAcquisitionField.CURRENT_WEIGHT]: string;
+  readonly [CoachProfileAcquisitionField.TARGET_WEIGHT]: string;
+  readonly [CoachProfileAcquisitionField.SEX]: string;
+  readonly [CoachProfileAcquisitionField.ACTIVITY_LEVEL]: string;
+  readonly [CoachProfileAcquisitionField.PRIMARY_GOAL]: import('@prisma/client').FitnessGoal;
   readonly [CoachProfileAcquisitionField.TRAINING_MODALITY]: TrainingModality;
   readonly [CoachProfileAcquisitionField.TRAINING_EXPERIENCE]: TrainingExperience;
   readonly [CoachProfileAcquisitionField.PHYSICAL_LIMITATIONS]: readonly string[];

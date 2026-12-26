@@ -33,7 +33,10 @@ export type CurrentGoalResolution =
 
 @Injectable()
 export class UserGoalEngineService {
-  resolveCurrentMessage(message: string | undefined): CurrentGoalResolution {
+  resolveCurrentMessage(
+    message: string | undefined,
+    answeringGoalQuestion = false,
+  ): CurrentGoalResolution {
     if (!message?.trim()) {
       return Object.freeze({ status: 'NO_CHANGE', reason: 'NO_MESSAGE' });
     }
@@ -60,7 +63,7 @@ export class UserGoalEngineService {
         declaredOutcome: null,
       });
     }
-    if (!this.hasExplicitCurrentIntent(text)) {
+    if (!answeringGoalQuestion && !this.hasExplicitCurrentIntent(text)) {
       return Object.freeze({ status: 'NO_CHANGE', reason: 'NOT_EXPLICIT' });
     }
 

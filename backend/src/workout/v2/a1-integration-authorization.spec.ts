@@ -16,6 +16,32 @@ describe('semantic workout authorization keeps the complete turn subject', () =>
     ).toBe(false);
   });
 
+  it.each([
+    'n\u00e3o quero treinar hoje',
+    'hoje n\u00e3o vou treinar n\u00e3o',
+    'meu irm\u00e3o quer treino',
+  ])('vetoes a wrong model grant for %s', (text) => {
+    for (const requestQuote of [text, text.split(' ').at(-1)!])
+      expect(
+        isWorkoutEffectAuthorized(text, {
+          effect: 'GENERATE',
+          interpreted: true,
+          requestQuote,
+        }),
+      ).toBe(false);
+  });
+  it.each([
+    'N\u00e3o tenho equipamento, monte um treino para mim',
+    'n\u00e3o quero treinar hoje, mas monte um treino para amanh\u00e3',
+  ])('allows a separate affirmative request: %s', (text) => {
+    expect(
+      isWorkoutEffectAuthorized(text, {
+        effect: 'GENERATE',
+        interpreted: true,
+        requestQuote: text,
+      }),
+    ).toBe(true);
+  });
   it('continues accepting a contextual request for the customer', () => {
     expect(
       isWorkoutEffectAuthorized('Pode preparar minha ficha para esta semana?', {

@@ -1,3 +1,4 @@
+import { explicitlySharedDay } from '../dated-workout-sessions';
 import {
   BadRequestException,
   ConflictException,
@@ -270,7 +271,8 @@ export class WorkoutPlanV2PersistenceValidator {
         (day) =>
           day === undefined || !Object.values(WorkoutWeekday).includes(day),
       ) ||
-        new Set(chosenDays).size !== chosenDays.length)
+        (new Set(chosenDays).size !== chosenDays.length &&
+          !explicitlySharedDay(plan.strategy.datedSessions, chosenDays)))
     )
       throw new BadRequestException(
         'Calendário selecionado pela IA inválido ou duplicado',

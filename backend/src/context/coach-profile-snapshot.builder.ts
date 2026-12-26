@@ -3,6 +3,7 @@ import {
   CoachProfileAcquisitionField,
   CoachProfileValueStatus,
   DietPlanStatus,
+  FitnessGoal,
   MemoryType,
   Prisma,
   StageOfChange,
@@ -431,12 +432,22 @@ export class CoachProfileSnapshotBuilder {
       'ACTIVITY_LEVEL',
       conflicts,
     );
-    const primaryGoal = this.resolveDuplicate(
+    const profileGoal = this.resolveDuplicate(
       fitness?.goal,
       nutrition?.goal,
       'PRIMARY_GOAL',
       conflicts,
     );
+    const answer = this.acquisitionProjection.text(
+      acquired,
+      CoachProfileAcquisitionField.PRIMARY_GOAL,
+    );
+    const primaryGoal =
+      profileGoal.status === 'UNKNOWN' &&
+      answer.status === 'KNOWN' &&
+      Object.values(FitnessGoal).includes(answer.value as FitnessGoal)
+        ? { ...answer, value: answer.value as FitnessGoal }
+        : profileGoal;
     const ageYears = this.ageDatum(birthDate, referenceDate);
     const activationRestrictionsKnown = Array.isArray(activation?.restrictions);
 

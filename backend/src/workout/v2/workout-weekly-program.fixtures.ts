@@ -91,18 +91,18 @@ export function weeklyProgramFixture(scenario: V14Scenario) {
           clock: { format: 'ROUNDS', rounds: 4 },
           activities: [
             endurance('RUN', [60, 75, 90][i]),
-            endurance('WALK', [90, 90, 120][i]),
+            endurance('WALK', Math.floor(cap / 4) - [60, 75, 90][i]),
           ],
         };
       else if (scenario === 'WALKING')
         main = {
           budgetSeconds: cap,
           clock: { format: 'SEQUENTIAL' },
-          activities: [endurance('WALK', [900, 960, 1020][i])],
+          activities: [endurance('WALK', cap)],
         };
       else if (scenario === 'CROSSFIT')
         main = {
-          budgetSeconds: Math.min(cap, 1080),
+          budgetSeconds: cap,
           clock: { format: 'AMRAP' },
           activities: [
             v14Resistance('Agachamento livre', 'SQUAT', 1),
@@ -128,7 +128,7 @@ export function weeklyProgramFixture(scenario: V14Scenario) {
                   ['Levantamento romeno com halteres', 'HINGE'],
                 ] as const);
         main = {
-          budgetSeconds: Math.min(cap, scenario === 'GYM_SPLIT' ? 2400 : 1800),
+          budgetSeconds: cap,
           clock: { format: 'SEQUENTIAL' },
           activities: choices.map(([name, pattern]) =>
             v14Resistance(
@@ -153,10 +153,10 @@ export function weeklyProgramFixture(scenario: V14Scenario) {
             'Intercale dias de recuperação, interrompa diante de dor e reavalie se a recuperação não for adequada.',
           warmup: preparation(
             'Mobilização ativa e preparação dos padrões principais',
-            180,
+            slot.phases.warmup ?? 180,
           ),
           main,
-          cooldown: preparation('Desaceleração leve', 120),
+          cooldown: preparation('Desaceleração leve', slot.phases.cooldown ?? 120),
         },
       ];
     }),

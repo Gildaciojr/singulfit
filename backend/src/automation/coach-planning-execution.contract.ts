@@ -61,7 +61,7 @@ export interface CoachPlanningExecutionResult {
   readonly content: string;
   readonly responseRequired: boolean;
   readonly pendingExecutionClaimToken?: string;
-  readonly clarificationField?: 'TRAINING_MODALITY';
+  readonly clarificationField?: 'TRAINING_MODALITY' | import('../workout/v2/recover-workout-fitness-profile').MissingWorkoutProfileDetail['field'];
   readonly profileAcquisitionContext?: ProfileAcquisitionConversationContext;
   readonly selectedSource: CoachPlanningSelectedSource;
   readonly decision: ConversationGoalDecision | null;

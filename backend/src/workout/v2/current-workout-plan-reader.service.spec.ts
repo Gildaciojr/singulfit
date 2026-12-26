@@ -824,6 +824,33 @@ describe('CurrentWorkoutPlanReaderService', () => {
     expect(content).toContain('*Sessão 1* — Pernas');
   });
 
+  it('presents both explicitly scheduled Saturday sessions in order', async () => {
+    const weekday = WorkoutWeekday.SATURDAY;
+    const doc = {
+      ...document(),
+      strategy: {
+        datedSessions: ['GYM_STRENGTH', 'RUNNING'].map((modality) => ({
+          weekday,
+          modality,
+          date: '2026-12-26',
+        })),
+      },
+      sessions: [
+        { ...session(1, 'Academia', 'Supino'), weekday },
+        { ...session(2, 'Corrida', 'Trote'), weekday },
+      ],
+    };
+    const { service } = setup(
+      record({ document: doc, weekdays: [weekday, weekday] }),
+    );
+    const text = await service.present(
+      'user-id',
+      'O que treino hoje?',
+      new Date('2026-12-27T01:00:00Z'),
+    );
+    expect(text).toMatch(/Academia[\s\S]*Corrida/u);
+  });
+
   it('resolves an explicit weekday and a rest day', async () => {
     const { service } = setup();
     await expect(

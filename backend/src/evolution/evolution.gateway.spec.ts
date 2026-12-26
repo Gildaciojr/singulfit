@@ -21,6 +21,37 @@ describe('EvolutionGateway', () => {
     return new EvolutionGateway(configService as unknown as ConfigService);
   }
 
+  it('requires positive evidence for the exact referenced workout and destination', async () => {
+    const jid = '5511987654321@s.whatsapp.net';
+    const text = 'Treino A\n\nRef. 012345';
+    const key = { fromMe: true, remoteJid: jid, id: 'remote-id' };
+    const row = {
+      key,
+      message: { conversation: text },
+      MessageUpdate: [{ status: 'SERVER_ACK' }],
+    };
+    const unrelated = [
+      { ...row, key: { ...key, fromMe: false } },
+      { ...row, key: { ...key, remoteJid: 'other' } },
+      { ...row, message: { conversation: 'Treino A' } },
+      { ...row, MessageUpdate: [{ status: 'PENDING' }] },
+    ];
+    const mock = jest.spyOn(global, 'fetch');
+    for (const records of [unrelated, [...unrelated, row]])
+      mock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ messages: { records, pages: 1 } })),
+      );
+    const gateway = createGateway();
+    await expect(
+      gateway.findAcceptedWorkout('+5511987654321', text),
+    ).resolves.toBeNull();
+    await expect(
+      gateway.findAcceptedWorkout('+5511987654321', text),
+    ).resolves.toBe('remote-id');
+    expect(mock.mock.calls[0][0]).toBe(
+      'https://evolution.example.com/chat/findMessages/singulfit',
+    );
+  });
   it('retrieves decrypted audio from the configured Evolution instance without fetching the CDN URL', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(
       new Response(

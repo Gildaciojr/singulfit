@@ -64,6 +64,7 @@ export class WorkoutPlanningStrategyService {
         : context.modality.value;
     return Object.freeze({
       schemaVersion: 2,
+      ...(context.datedSessions && { datedSessions: context.datedSessions }),
       artifactType: context.artifactType,
       modality,
       runningTransitionPermission:
