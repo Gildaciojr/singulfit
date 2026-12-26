@@ -30,6 +30,12 @@ describe('Registry driven natural profile responses', () => {
         DAILY_TRAINING_WINDOWS: 'manhã',
         TARGET_DISTANCE: '5 km',
         CURRENT_RUNNING_DISTANCE: '2,5 km',
+        BIRTH_DATE: '10/05/1990',
+        HEIGHT: '175 cm',
+        CURRENT_WEIGHT: '80 kg',
+        TARGET_WEIGHT: '75 kg',
+        SEX: 'masculino',
+        ACTIVITY_LEVEL: 'sedentario',
       };
       const text =
         samples[definition.field] ??

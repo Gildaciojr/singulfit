@@ -1036,6 +1036,7 @@ export class ActivationOnboardingService {
               confirmed: true,
               specifiedCategories: [...content.dietary.specifiedCategories],
               intolerances: [...content.dietary.intolerances],
+              ...(content.dietary.absenceCaveat ? { absenceCaveat: true } : {}),
             }
           : null,
       allergies:

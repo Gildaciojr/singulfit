@@ -4,6 +4,7 @@ import { ConversationOperationResolverService } from './conversation-operation-r
 import { ConversationDomainResolverService } from './conversation-domain-resolver.service';
 import { ConversationIntentResolverService } from './conversation-intent-resolver.service';
 import { affirmativePlanningText } from './planning-request-polarity.policy';
+import { trainingScheduleRequest } from './training-schedule-request.policy';
 
 const normalizer = new ConversationMessageNormalizerService();
 const entities = new ConversationEntityRecognizerService();
@@ -13,6 +14,7 @@ const intents = new ConversationIntentResolverService();
 
 /** Context-free entry recognition uses the same primitives as the runtime. */
 export function explicitPlanningIntent(text: string) {
+  if (trainingScheduleRequest(text)) return 'WORKOUT_PLAN_REQUEST';
   const input = {
     continuity: {
       currentLogicalTurn: 0,

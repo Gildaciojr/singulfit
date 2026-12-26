@@ -33,6 +33,7 @@ export function isWorkoutExpenditureTopic(value: string): boolean {
   );
 }
 export function isDailyMealRequest(value: string): boolean {
+  if (isPlannedDayRequest(value)) return true;
   if (isNutritionAdvice(value)) return false;
   const text = foldDailyText(value);
   if (
@@ -114,6 +115,47 @@ export function dailyQuery(value: string): DailyQuery | null {
   )
     return { kind: 'CONSUMPTION', period, metric };
   return null;
+}
+export type ConsumedHistoryQuery = Readonly<{
+  day: 'TODAY' | 'YESTERDAY';
+  meal: 'BREAKFAST' | 'LUNCH' | 'DINNER' | 'SNACK' | null;
+}>;
+/** "What did I eat" reads what was recorded; "what should I eat" reads the plan. */
+export function consumedHistoryQuery(
+  value: string,
+): ConsumedHistoryQuery | null {
+  const text = foldDailyText(value);
+  if (
+    !/^(?:(?:oi|ola|e|entao|mas|ai)\s+)?(?:o que|que que|quais?|mostra|mostre|lista|liste|me (?:lembra|mostra|fala|diz)|relembra|lembra)\b/u.test(
+      text,
+    ) ||
+    !/\b(?:comi|almocei|jantei|lanchei|consumi|registrei|registrad\w*|anotad\w*|anotou|registrou)\b/u.test(
+      text,
+    ) ||
+    /\b(?:devo|posso|vou|deveria|preciso|plano|dieta|quanto|quantas|quantos|calorias?|proteinas?|carboidratos?|gorduras?|macros|agua|treino\w*|alergia\w*|peso|semana|mes)\b/u.test(
+      text,
+    )
+  )
+    return null;
+  return {
+    day: /\bontem\b/u.test(text) ? 'YESTERDAY' : 'TODAY',
+    meal: /\b(?:cafe da manha|no cafe)\b/u.test(text)
+      ? 'BREAKFAST'
+      : /\b(?:almoco|almocei)\b/u.test(text)
+        ? 'LUNCH'
+        : /\b(?:jantar|janta|jantei)\b/u.test(text)
+          ? 'DINNER'
+          : /\b(?:lanche|lanchei)\b/u.test(text)
+            ? 'SNACK'
+            : null,
+  };
+}
+/** The whole planned day, asked without naming a meal. */
+export function isPlannedDayRequest(value: string): boolean {
+  const text = foldDailyText(value);
+  return /^(?:(?:oi|e|entao)\s+)?(?:o que|que)(?: que)? (?:eu )?(?:devo|tenho que|preciso|vou|posso) comer hoje$/u.test(
+    text,
+  );
 }
 export function isWeeklyFollowUp(value: string): boolean {
   return /^e (?:essa|esta|nesta) semana$/u.test(foldDailyText(value));

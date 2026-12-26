@@ -123,7 +123,7 @@ describe('dated gym and running sessions', () => {
         expect(dated.map((s) => s.equipment)).toEqual([
           text.includes('com barra')
             ? ['BODYWEIGHT', 'BARBELL']
-            : ['BODYWEIGHT'],
+            : expect.arrayContaining(['BARBELL', 'BODYWEIGHT']),
           request ? ['BODYWEIGHT'] : ['BODYWEIGHT', 'DUMBBELL'],
         ]);
       }
@@ -148,8 +148,12 @@ describe('dated gym and running sessions', () => {
       const program = { ...gym.program, slots, weeklyDesign: 'VARIED' };
       expect(draftSchemaIssue(program, schema)).toBeNull();
       if (crossHome) {
+        // Equipment the first session was not given; a box baseline has dumbbells.
+        const foreign = dated[0].equipment?.includes('DUMBBELL')
+          ? 'MACHINE'
+          : 'DUMBBELL';
         for (const [slotKey, equipment] of [
-          ['session_1', 'DUMBBELL'],
+          ['session_1', foreign],
           ['session_2', 'BARBELL'],
         ] as const) {
           const invalid = structuredClone(program);

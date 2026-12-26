@@ -282,6 +282,12 @@ describe('ConversationProfileConsentService through the canonical writer', () =>
         DAILY_TRAINING_WINDOWS: 'manhã',
         TARGET_DISTANCE: '5 km',
         CURRENT_RUNNING_DISTANCE: '2 km',
+        BIRTH_DATE: '10/05/1990',
+        HEIGHT: '175 cm',
+        CURRENT_WEIGHT: '80 kg',
+        TARGET_WEIGHT: '75 kg',
+        SEX: 'masculino',
+        ACTIVITY_LEVEL: 'sedentario',
       };
       const answer = new ProfileAnswerRecognizerService(s.registry).recognize(
         spec,
@@ -366,8 +372,6 @@ describe('ConversationProfileConsentService through the canonical writer', () =>
   );
 
   it.each([
-    ['sou alérgico a amendoim', Field.ALLERGIES],
-    ['tenho intolerância a lactose', Field.FOOD_INTOLERANCES],
     ['tenho uma limitação no joelho', Field.PHYSICAL_LIMITATIONS],
     ['tenho hipertensão', Field.MEDICAL_CONDITIONS],
   ])(
@@ -546,8 +550,6 @@ describe('ConversationProfileConsentService through the canonical writer', () =>
     },
   );
   it.each([
-    ['sou alérgico a amendoim', Field.ALLERGIES],
-    ['tenho intolerância a lactose', Field.FOOD_INTOLERANCES],
     ['tenho uma condição médica', Field.MEDICAL_CONDITIONS],
     ['tenho limitação física', Field.PHYSICAL_LIMITATIONS],
     ['treino em casa', Field.TRAINING_ENVIRONMENT],
@@ -592,18 +594,23 @@ describe('ConversationProfileConsentService through the canonical writer', () =>
       expect(s.execute).not.toHaveBeenCalled();
     },
   );
-  it('routes explicit inline allergy consent to structured acquisition', async () => {
-    const s = setup('lembre que sou alérgico a amendoim');
-    await s.service.process(s.input);
-    expect(s.rollout.requestProductiveClarification).toHaveBeenCalledWith(
-      expect.objectContaining({
-        preselectedQuestion: expect.objectContaining({
-          selectedProfileField: Field.ALLERGIES,
-        }),
-      }),
-    );
-    expect(s.execute).not.toHaveBeenCalled();
-  });
+  // The food the customer named is confirmed directly; the generic
+  // acquisition question used to drop it.
+  it.each([
+    ['lembre que sou alérgico a amendoim', 'não gosto de peixe'],
+    ['lembre disso', 'sou alérgico a amendoim'],
+    ['pode guardar isso', 'tenho alergia a amendoim'],
+  ])(
+    'asks to confirm the named allergy before any write: %s',
+    async (content, previous) => {
+      const s = setup(content, previous);
+      expect(await s.service.process(s.input)).toContain(
+        'Confirma que você tem alergia a amendoim?',
+      );
+      expect(s.rollout.requestProductiveClarification).not.toHaveBeenCalled();
+      expect(s.execute).not.toHaveBeenCalled();
+    },
+  );
   it('does not keep a contradictory positive preference and rejection under the shared writer lock', async () => {
     const s = setup('e quero que você lembre que gosto de peixe');
     await s.service.process(s.input);

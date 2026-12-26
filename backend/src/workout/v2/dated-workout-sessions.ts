@@ -1,3 +1,4 @@
+import { workoutEquipmentBaseline } from './workout-equipment-defaults';
 import { declaredWorkoutEquipment } from './declared-workout-equipment';
 import type { WorkoutEquipment } from './workout-planning-context.contract';
 import type { WorkoutWeekday } from '@prisma/client';
@@ -97,7 +98,11 @@ export function datedWorkoutSessions(
   }
   if (sessions[0].modality === sessions[1].modality) return;
   if (sessions.some((slot) => slot.equipment)) {
-    for (const slot of sessions) slot.equipment ??= ['BODYWEIGHT'];
+    for (const slot of sessions) {
+      const environment = slot.modality === 'CROSSFIT' ? 'CROSSFIT_BOX' : slot.modality === 'GYM_STRENGTH' ? 'FULL_GYM' : 'HOME';
+      const baseline = workoutEquipmentBaseline(environment);
+      slot.equipment ??= baseline && baseline.status !== 'NOT_SET' ? baseline.value : ['BODYWEIGHT'];
+    }
   }
   return sessions.sort((a, b) => a.date.localeCompare(b.date));
 }

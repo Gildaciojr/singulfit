@@ -1,5 +1,10 @@
 import { UserGoalEngineService } from '../../automation/user-goal-engine.service';
 import { isFitnessDetail, readFitnessDetail } from './fitness-detail';
+import {
+  isCaveatedAbsence,
+  preferenceOnly,
+  restrictionStatement,
+} from '../dietary-statement.policy';
 import { isWorkoutCurrentPlanRead } from '../../workout/v2/workout-current-plan-read.policy';
 import { workoutEquipmentBaseline } from '../../workout/v2/workout-equipment-defaults';
 import { isNutritionCurrentPlanRead } from '../../diet/nutrition-current-plan-read.policy';
@@ -323,6 +328,28 @@ export class ProfileAnswerRecognizerService {
     const normalized = this.normalize(text);
     const noun = this.sensitiveNoun(field);
     if (!noun) return undefined;
+    const dietary =
+      field === CoachProfileAcquisitionField.ALLERGIES
+        ? 'ALLERGY'
+        : field === CoachProfileAcquisitionField.FOOD_INTOLERANCES
+          ? 'INTOLERANCE'
+          : null;
+    if (dietary) {
+      // Neither "as far as I know, no" nor a taste is a restriction.
+      if (isCaveatedAbsence(original) || preferenceOnly(original))
+        return Object.freeze([]);
+      const statement = restrictionStatement(original);
+      if (statement?.kind === dietary && statement.foods.length)
+        return Object.freeze(
+          statement.foods.map((item) => {
+            const code = this.normalize(item);
+            return dietary === 'INTOLERANCE' &&
+              (code === 'lactose' || code === 'gluten')
+              ? code.toUpperCase()
+              : item;
+          }),
+        );
+    }
     const absence = new RegExp(
       '^(?:eu )?(?:nao|nada|nenhuma?|nao (?:tenho|possuo)(?: nenhuma?)?)(?: ' +
         noun +

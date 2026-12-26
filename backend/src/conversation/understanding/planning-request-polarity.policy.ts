@@ -1,3 +1,8 @@
+/** A whole clause that only declines training, with nothing left to act on.
+ * "não quero treinar perna" or "quero CrossFit, não quero corrida" are not this. */
+const PURE_TRAINING_REFUSAL =
+  /^\W*(?:(?:eu|hoje|amanha|agora)\s+)*(?:nao|nunca)\s+(?:quero|vou|pretendo)\s+(?:treinar|academia|corrida|crossfit|musculacao)(?:[\s,]+(?:hoje|amanha|agora|mais|nao|obrigad[oa]|valeu|ess[ae] semana|est[ae] semana|nem (?:academia|corrida|crossfit|musculacao)|no (?:sabado|domingo)))*\W*$/u;
+
 /** Scope negation to requests, not to facts such as "não tenho equipamento".
  * This is an effect veto shared by recognition and authorization, not a new
  * intent classifier. The existing policies still recognize the affirmative span.
@@ -24,8 +29,13 @@ function planningRequestPolarity(text: string): {
   );
   const affirmative: string[] = [];
   let workoutRefused = false;
+  let declined = false;
   for (const clause of clauses) {
     const value = fold(clause);
+    if (PURE_TRAINING_REFUSAL.test(value)) {
+      declined = true;
+      continue;
+    }
     // Prevention/interruption vetoes apply only to a requested planning effect.
     // Facts such as avoiding an exercise or lacking equipment are unaffected.
     const preventedEffect =
@@ -65,8 +75,11 @@ function planningRequestPolarity(text: string): {
       }
     } else affirmative.push(clause.trim());
   }
+  const affirmativeText = affirmative.filter(Boolean).join('; ');
   return {
-    affirmativeText: affirmative.filter(Boolean).join('; '),
-    workoutRefused,
+    affirmativeText,
+    // "não quero treinar hoje" refuses by itself; a separate request that
+    // survives ("..., mas monte um para amanhã") is still authorised.
+    workoutRefused: workoutRefused || (declined && !affirmativeText),
   };
 }

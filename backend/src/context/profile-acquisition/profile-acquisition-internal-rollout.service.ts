@@ -643,6 +643,48 @@ export class ProfileAcquisitionInternalRolloutService {
     }
   }
 
+  /**
+   * True when a delivered profile question is open and this message answers it.
+   * Read-only: capture stays in captureActiveResponse.
+   */
+  async answersActiveQuestion(input: {
+    readonly userId: string;
+    readonly conversationId: string;
+    readonly content: string;
+    readonly receivedAt: Date;
+  }): Promise<boolean> {
+    if (!isWritingAcquisitionMode(this.config.get().mode)) return false;
+    const cycle = await this.prisma.coachProfileAcquisitionCycle.findFirst({
+      where: {
+        userId: input.userId,
+        active: true,
+        askedAt: { not: null, lte: input.receivedAt },
+        expiresAt: { gt: input.receivedAt },
+      },
+      orderBy: [{ referenceDate: 'desc' }, { id: 'desc' }],
+    });
+    if (
+      !cycle ||
+      !(await this.cycleBelongsToConversation(cycle, input.conversationId))
+    )
+      return false;
+    if (
+      cycle.status === CoachProfileAcquisitionCycleStatus.CONFIRMATION_PENDING
+    )
+      return ['CONFIRMED', 'REJECTED', 'DEFERRED'].includes(
+        this.answerRecognizer.recognizeConfirmation(input.content).disposition,
+      );
+    const question = this.questionSpecifications.forField(
+      cycle.field,
+      'MISSING_CONTEXTUAL_FIELD',
+    );
+    return (
+      !!question &&
+      this.answerRecognizer.recognize(question, input.content).disposition ===
+        'RECOGNIZED'
+    );
+  }
+
   async captureActiveResponse(input: {
     readonly userId: string;
     readonly messageId: string;

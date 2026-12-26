@@ -1,5 +1,12 @@
 import { UsageService } from '../../usage/usage.service';
-import { NutritionIntakeLedgerService } from '../../nutrition/nutrition-intake-ledger.service';
+import {
+  NutritionIntakeLedgerService,
+  recordedDescription,
+} from '../../nutrition/nutrition-intake-ledger.service';
+import {
+  MEAL_LABELS,
+  mealFoods,
+} from '../../nutrition/nutrition-intake-correction.policy';
 import { COMMERCIAL_USAGE_ENTITLEMENTS } from '../../entitlements/entitlement.constants';
 import { ConversationOperationResolverService } from '../understanding/conversation-operation-resolver.service';
 import { Injectable, Optional } from '@nestjs/common';
@@ -13,8 +20,11 @@ import type { CurrentNutritionPlan } from '../../diet/current-nutrition-plan-rea
 import { CoachProactiveSchedulePolicy } from '../../automation/coach-proactive-schedule.policy';
 import { NutritionConsumptionSummaryService } from '../../nutrition/nutrition-consumption-summary.service';
 import {
+  consumedHistoryQuery,
   dailyQuery,
   foldDailyText,
+  isPlannedDayRequest,
+  type ConsumedHistoryQuery,
   isDailyMealRequest,
   isNutritionMetricTopic,
   isWorkoutExpenditureTopic,
@@ -49,6 +59,7 @@ export class ConversationDailyQueryService {
       this.acceptsCommercialBalance(text) ||
       (Boolean(this.intakeLedger) && this.isWaterLedgerQuery(text)) ||
       this.historicalQuery(text) !== null ||
+      consumedHistoryQuery(text) !== null ||
       dailyQuery(text) !== null ||
       isWeeklyFollowUp(text) ||
       metricFollowUp(text) !== null ||
@@ -145,6 +156,98 @@ export class ConversationDailyQueryService {
     return `${replies.join('\n')} Os registros não comprovam o consumo total nem adesão ao plano.`;
   }
 
+  /** Lists what the customer reported or sent, never what the plan suggests. */
+  private async consumedFoods(
+    input: {
+      userId: string;
+      conversationId: string;
+      messageId: string;
+      referenceDate: Date;
+    },
+    query: ConsumedHistoryQuery,
+  ): Promise<string | null> {
+    const source = await this.prisma.message.findFirst({
+      where: {
+        id: input.messageId,
+        conversationId: input.conversationId,
+        direction: MessageDirection.INBOUND,
+        conversation: { userId: input.userId },
+      },
+      select: {
+        conversation: {
+          select: {
+            user: { select: { preferences: { select: { timezone: true } } } },
+          },
+        },
+      },
+    });
+    if (!source) return null;
+    const timezone = this.clock.timezone(
+      source.conversation.user.preferences?.timezone,
+    );
+    const today = this.clock.localDayRange(input.referenceDate, timezone);
+    const range =
+      query.day === 'TODAY'
+        ? today
+        : this.clock.localDayRange(
+            new Date(today.start.getTime() - 1),
+            timezone,
+          );
+    const during = { gte: range.start, lt: range.end };
+    const reported = await this.prisma.nutritionIntakeRecord.findMany({
+      where: {
+        userId: input.userId,
+        kind: 'MEAL',
+        voidedAt: null,
+        occurredAt: during,
+      },
+      orderBy: [{ occurredAt: 'asc' }, { reportedAt: 'asc' }],
+    });
+    // Photos analysed without a textual receipt.
+    const photos = await this.prisma.meal.findMany({
+      where: {
+        userId: input.userId,
+        createdAt: during,
+        intakeRecords: { none: {} },
+        analysis: { is: { status: 'COMPLETED' } },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        analysis: { select: { items: { select: { foodName: true } } } },
+      },
+    });
+    const entries = [
+      ...reported.map((row) => {
+        const evidence = (row.evidence ?? {}) as { meal?: string };
+        return {
+          meal: evidence.meal ?? 'UNKNOWN',
+          foods: mealFoods(recordedDescription(row.evidence)),
+        };
+      }),
+      ...photos.map((row) => ({
+        meal: 'UNKNOWN',
+        foods: (row.analysis?.items ?? [])
+          .map((item) => item.foodName)
+          .join(', '),
+      })),
+    ].filter(
+      (entry) => entry.foods && (!query.meal || entry.meal === query.meal),
+    );
+    const when = query.day === 'TODAY' ? 'hoje' : 'ontem';
+    const which = query.meal ? ` para o ${MEAL_LABELS[query.meal]}` : '';
+    if (!entries.length)
+      return `Ainda não tenho nenhuma refeição registrada ${when}${which}. Isso não quer dizer que você não comeu; se quiser, me conte o que foi.`;
+    return `O que está registrado ${when}${which}:\n${entries
+      .map((entry) => {
+        const label =
+          entry.meal in MEAL_LABELS
+            ? MEAL_LABELS[entry.meal as keyof typeof MEAL_LABELS]
+            : MEAL_LABELS.UNKNOWN;
+        return `• ${label[0].toUpperCase()}${label.slice(1)}: ${entry.foods}`;
+      })
+      .join('\n')}`;
+  }
+
   acceptsCommercialBalance(text: string): boolean {
     return Boolean(this.commercialUsage) && this.isBalanceQuestion(text);
   }
@@ -219,6 +322,14 @@ export class ConversationDailyQueryService {
       ).safety.requiresSafeResponse
     )
       return null;
+    const consumed = consumedHistoryQuery(input.text);
+    if (consumed) {
+      try {
+        return await this.consumedFoods(input, consumed);
+      } catch {
+        return 'Não consegui consultar seus registros com segurança agora.';
+      }
+    }
     const historical = this.historicalQuery(input.text);
     if (historical) {
       try {
@@ -555,6 +666,8 @@ export class ConversationDailyQueryService {
           : null;
     if (!day)
       return 'Seu plano não identifica com segurança qual estrutura corresponde a hoje. Qual dia ou estrutura do plano você quer consultar?';
+    if (isPlannedDayRequest(text))
+      return `Pelo seu plano, hoje:\n${day.meals.map((meal) => this.formatMeal(meal)).join('\n')}`;
     const next =
       /\b(?:proxima refeicao|refeicao vem depois|como agora|comer agora)\b/u.test(
         text,

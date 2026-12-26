@@ -737,16 +737,17 @@ if (
       const generate = jest.fn(async ({generationInput}:{generationInput:GenerateWorkoutPlanV2Input}) => {
         const datedSessions = generationInput.recognizedContext?.datedSessions;
         expect(datedSessions?.map(s => [s.modality,s.date,s.equipment])).toEqual([
-          ['CROSSFIT','2026-12-23',['BODYWEIGHT']],['HOME_WORKOUT','2026-12-24',['BODYWEIGHT']]
+          ['CROSSFIT','2026-12-23',expect.arrayContaining(['BARBELL','BODYWEIGHT'])],['HOME_WORKOUT','2026-12-24',['BODYWEIGHT']]
         ]);
         const home = weeklyProgramFixture('HOME');
+        const box = weeklyProgramFixture('CROSSFIT');
         const days = datedSessions!.map(s=>s.weekday);
         const schedule = {status:'CONFIRMED' as const,value:days};
         const context = {...home.context, datedSessions, modality:{status:'CONFIRMED' as const,value:'GENERAL_FITNESS' as const},
-          training:{...home.context.training,scheduledTrainingDays:schedule,availableTrainingDays:schedule}};
-        const strategy = {...home.strategy,datedSessions,modality:'GENERAL_FITNESS' as const,sessionCount:2,authorizedEquipment:['BODYWEIGHT'] as const};
+          training:{...home.context.training,sessionDurationMinutes:box.context.training.sessionDurationMinutes,scheduledTrainingDays:schedule,availableTrainingDays:schedule}};
+        const strategy = {...home.strategy,sessionDurationMinutes:box.strategy.sessionDurationMinutes,datedSessions,modality:'GENERAL_FITNESS' as const,sessionCount:2,authorizedEquipment:['BODYWEIGHT'] as const};
         const blueprint = buildWorkoutWeeklyBlueprint(context,strategy,source.content);
-        const program = {...home.program,weeklyDesign:'VARIED',slots:{session_1:weeklyProgramFixture('CROSSFIT').program.slots.session_1,session_2:home.program.slots.session_1}};
+        const program = {...home.program,weeklyDesign:'VARIED',slots:{session_1:weeklyProgramFixture('CROSSFIT').program.slots.session_1,session_2:{...home.program.slots.session_1, main:{...home.program.slots.session_1.main,budgetSeconds:1320}}}};
         const candidate = compileWorkoutWeeklyProgram(JSON.stringify(program),context,strategy,blueprint);
         const result = await persistence.persist(await pendingPlan({candidate,context,strategy},true));
         return {kind:'GENERATED',document:result.aggregate.document,projection:result.aggregate};
